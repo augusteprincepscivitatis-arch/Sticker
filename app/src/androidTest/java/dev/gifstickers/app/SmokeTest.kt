@@ -145,8 +145,12 @@ class SmokeTest {
             waitFor(30_000, "second GIF in editor; events=${e.events}") {
                 onMain { Session.progress.first == 2 && e.loaded && e.createButton.isEnabled }
             }
+            // a fresh monitor: the old one also fires when an activity resumes, so it can hand back the first preview
+            instr.removeMonitor(previews)
+            val previews2 = instr.addMonitor(PreviewActivity::class.java.name, null, false)
             instr.runOnMainSync { e.createButton.performClick() }
-            val p2 = previews.waitForActivityWithTimeout(30_000) as PreviewActivity?
+            val p2 = previews2.waitForActivityWithTimeout(30_000) as PreviewActivity?
+            instr.removeMonitor(previews2)
             assertNotNull("second preview didn't open", p2)
             assertTrue("got the first preview again", p2 !== p)
             waitFor(120_000, "second GIF") { p2!!.gifReady }
@@ -160,7 +164,6 @@ class SmokeTest {
                 Thread.sleep(200)
             }
         }
-        instr.removeMonitor(previews)
         assertEquals("saved count", (before + 1).toLong(), ResultStore.all().size.toLong())
 
         // home screen with results (the grid that crashed in v1), and a rotation-style recreate
