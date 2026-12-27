@@ -12,33 +12,33 @@ import java.io.File
 import java.io.FileNotFoundException
 
 /**
- * Minimal FileProvider replacement (keeps the app free of AndroidX) for sharing a single
- * sticker file with another app via a temporary read grant. Not exported.
+ * Minimal FileProvider replacement (keeps the app free of AndroidX) for sharing one sticker
+ * with another app via a temporary read grant. Not exported.
  */
 class ShareProvider : ContentProvider() {
 
     companion object {
         fun authority(context: Context) = context.packageName + ".share"
 
-        fun uriFor(context: Context, packId: String, fileName: String): Uri =
-            Uri.Builder().scheme("content").authority(authority(context)).appendPath(packId).appendPath(fileName).build()
+        fun uriFor(context: Context, fileName: String): Uri =
+            Uri.Builder().scheme("content").authority(authority(context)).appendPath(fileName).build()
     }
 
     override fun onCreate(): Boolean {
-        context?.let { PackStore.init(it) }
+        context?.let { ResultStore.init(it) }
         return true
     }
 
-    private fun fileFor(uri: Uri): File {
+    private fun resultFor(uri: Uri): Pair<StickerResult, File> {
         val s = uri.pathSegments
-        if (s.size != 2) throw FileNotFoundException(uri.toString())
-        val pack = PackStore.get(s[0]) ?: throw FileNotFoundException(uri.toString())
-        if (pack.stickers.none { it.file == s[1] }) throw FileNotFoundException(uri.toString())
-        return PackStore.file(s[0], s[1])
+        if (s.size != 1) throw FileNotFoundException(uri.toString())
+        // Only files the store knows about; also rules out path tricks.
+        val r = ResultStore.all().firstOrNull { it.file == s[0] } ?: throw FileNotFoundException(uri.toString())
+        return r to ResultStore.file(r.file)
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
-        ParcelFileDescriptor.open(fileFor(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+        ParcelFileDescriptor.open(resultFor(uri).second, ParcelFileDescriptor.MODE_READ_ONLY)
 
     override fun query(
         uri: Uri,
@@ -47,9 +47,10 @@ class ShareProvider : ContentProvider() {
         selectionArgs: Array<out String>?,
         sortOrder: String?,
     ): Cursor {
-        val f = fileFor(uri)
+        val (r, f) = resultFor(uri)
+        val name = r.source.substringBeforeLast('.').ifEmpty { "sticker" } + ".webp"
         val c = MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE))
-        c.addRow(arrayOf<Any?>("sticker_" + f.nameWithoutExtension.removePrefix("s_") + ".webp", f.length()))
+        c.addRow(arrayOf<Any?>(name, f.length()))
         return c
     }
 

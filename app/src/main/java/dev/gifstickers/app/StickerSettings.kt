@@ -35,14 +35,6 @@ class StickerSettings(context: Context) {
         get() = enumValue(prefs.getString("longMode", null), LongGifMode.SPEED_UP)
         set(v) = prefs.edit().putString("longMode", v.name).apply()
 
-    var publisher: String
-        get() = prefs.getString("publisher", null)?.takeIf { it.isNotBlank() } ?: "GIF Stickers"
-        set(v) = prefs.edit().putString("publisher", v.trim()).apply()
-
-    var defaultEmoji: String
-        get() = prefs.getString("emoji", null)?.takeIf { it.isNotBlank() } ?: "\uD83D\uDE00"
-        set(v) = prefs.edit().putString("emoji", v.trim()).apply()
-
     fun pipelineOptions() = PipelineOptions(
         maxBytes = maxKb * 1024,
         maxFps = maxFps,

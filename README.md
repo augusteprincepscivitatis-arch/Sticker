@@ -1,6 +1,6 @@
 # GIF Stickers
 
-Android app that turns GIFs into WhatsApp animated stickers and adds them to WhatsApp as sticker packs.
+Android app that optimises GIFs into WhatsApp-ready animated stickers: 512 × 512 animated WebP, under 500 KB, at most 10 seconds.
 
 ## What WhatsApp actually requires
 
@@ -14,8 +14,6 @@ From WhatsApp's official sticker sample app (github.com/WhatsApp/stickers, `Stic
 | Duration | ≤ 10 s total |
 | Frame duration | ≥ 8 ms each |
 | Frames | at least 2; no maximum |
-| Pack | 3–30 stickers, all animated, ≤ 10 packs per app |
-| Tray icon | static, 96 × 96 recommended, ≤ 50 KB |
 
 There's no frame-count rule. Frame count only matters because every frame eats into the 500 KB.
 WhatsApp also stops the animation on the first frame after looping, so the first frame should read well on its own.
@@ -31,10 +29,10 @@ WhatsApp also stops the animation on the first frame after looping, so the first
 
 ## Using it
 
-- **New pack** → **Add GIFs**, or share GIFs to the app from any gallery, browser or keyboard.
-- Tap a sticker to set its emoji, make it the pack icon, share it, save it to Downloads or delete it.
-- **Add to WhatsApp** once the pack has 3+ stickers. After changes, tap **Update in WhatsApp**.
-- **Settings**: size limit, fps cap, optional fixed frame limit (30/50/70/100), fit or crop, rounded corners, long-GIF handling, default emoji, publisher name.
+- **Add GIFs**, or share GIFs to the app from any gallery, browser or keyboard.
+- Each result is saved to **Pictures/GIF Stickers** and listed in the app with its size, frame count and duration.
+- Tap a result to share it or delete it (deleting also removes the copy in Pictures).
+- **Settings**: size limit, fps cap, optional fixed frame limit (30/50/70/100), fit or crop, rounded corners, what to do with GIFs over 10 s.
 
 ## Building
 
@@ -58,15 +56,14 @@ app/src/main/java/dev/gifstickers/app/
     StickerPipeline.kt       diffing, quality search, frame dropping
     WebpMuxer.kt             still WebPs → animated WebP
   AndroidImageOps.kt         scaling/masking with Canvas, encoding with Bitmap.compress
-  StickerContentProvider.kt  the interface WhatsApp reads packs through
-  WhatsApp.kt                "Add to WhatsApp" intent and already-added check
-  PackStore.kt               packs on disk (JSON index + files)
+  ResultStore.kt             results in app storage + copies in Pictures/GIF Stickers
   Jobs.kt                    background conversion queue
   *Activity.kt               UI (framework widgets, built in code)
+app/src/androidTest/         smoke test that CI runs on an Android 14 emulator
 ```
 
 ## What was tested
 
 - `GifDecoder` against ImageMagick's `-coalesce` on 10 GIFs (transparency, disposal 2 and 3, interlaced, sub-rectangle frames, zero delays, single frame): every frame identical, pixel for pixel.
 - The full pipeline on the JVM with libwebp (via Pillow) standing in for `Bitmap.compress`: all outputs 512 × 512, under the limit, ≤ 10 s, frames ≥ 8 ms, at least 2 frames; decoded frames match the expected ones (PSNR 33–61 dB). Chrome's decoder (Skia, the same codec Android uses) reads them as animated with the right frame counts and timings.
-- The Android code compiles against stubs of the APIs it uses. It hasn't been run on a device yet.
+- `SmokeTest` runs in CI on an Android 14 emulator: real `Bitmap.compress` output decoded by Android's own `ImageDecoder` as a 512 × 512 animated image, import through the queue, the results screen opened and rotated, and the share flow.

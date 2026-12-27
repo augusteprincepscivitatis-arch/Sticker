@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * process, so it keeps going when you rotate or leave the screen.
  */
 object Jobs {
-    class Status(val packId: String, val text: String, val remaining: Int)
+    class Status(val text: String, val remaining: Int)
 
     fun interface Listener {
         /** [message] is a one-off note for the user (errors, results), or null for a plain update. */
@@ -45,8 +45,7 @@ object Jobs {
     fun addListener(l: Listener) = listeners.add(l)
     fun removeListener(l: Listener) = listeners.remove(l)
 
-    fun isBusy(packId: String? = null): Boolean =
-        remaining.get() > 0 && (packId == null || status?.packId == null || status?.packId == packId)
+    fun isBusy(): Boolean = remaining.get() > 0
 
     fun cancel() {
         cancelRequested = true
@@ -56,7 +55,7 @@ object Jobs {
      * Copies the GIFs to private storage right away (read grants from other apps can expire
      * once the calling screen closes), then queues them for conversion.
      */
-    fun enqueue(context: Context, packId: String, uris: List<Uri>, onImported: (() -> Unit)? = null) {
+    fun enqueue(context: Context, uris: List<Uri>, onImported: (() -> Unit)? = null) {
         if (uris.isEmpty()) {
             onImported?.invoke()
             return
@@ -65,7 +64,7 @@ object Jobs {
         val resolver = context.contentResolver
         cancelRequested = false
         remaining.addAndGet(uris.size)
-        status = Status(packId, "Importing…", remaining.get())
+        status = Status("Importing…", remaining.get())
         post(null)
         importer.execute {
             for (uri in uris) {
@@ -73,24 +72,20 @@ object Jobs {
                 val copy = try {
                     copyToCache(app, resolver, uri)
                 } catch (e: Exception) {
-                    finishOne(packId, "$name: couldn't read the file")
+                    finishOne("$name: couldn't read the file")
                     continue
                 }
-                worker.execute { process(app, packId, copy, name) }
+                worker.execute { process(app, copy, name) }
             }
             onImported?.let { main.post(it) }
         }
     }
 
-    private fun process(app: Context, packId: String, file: File, name: String) {
+    private fun process(app: Context, file: File, name: String) {
         var message: String? = null
         try {
             if (cancelRequested) throw CancelledException()
-            val pack = PackStore.get(packId) ?: throw IllegalStateException("the pack was deleted")
-            if (pack.stickers.size >= PackStore.MAX_STICKERS) {
-                throw IllegalStateException("pack is full (${PackStore.MAX_STICKERS} max)")
-            }
-            update(packId, "$name: reading")
+            update("$name: reading")
             val gif = GifDecoder(file.readBytes())
             if (gif.width.toLong() * gif.height > MAX_PIXELS) throw IllegalStateException("GIF is too large (${gif.width}×${gif.height})")
 
@@ -98,11 +93,12 @@ object Jobs {
             val ops = AndroidImageOps(settings.fit, settings.rounded)
             val result = StickerPipeline(
                 gif, ops, settings.pipelineOptions(),
-                onProgress = { update(packId, "$name: $it") },
+                onProgress = { update("$name: $it") },
                 isCancelled = { cancelRequested },
             ).run()
-            PackStore.addSticker(packId, result, settings.defaultEmoji, name)
-            message = "$name → ${result.webp.size / 1024} KB, ${result.frames} frames, quality ${result.quality}"
+            val saved = ResultStore.add(result, name)
+            message = "$name → ${formatSize(result.webp.size)}, ${result.frames} frames, quality ${result.quality}" +
+                if (saved.savedUri != null) " · saved to ${ResultStore.FOLDER}" else " · couldn't save to ${ResultStore.FOLDER}"
         } catch (_: CancelledException) {
             message = null
         } catch (e: GifFormatException) {
@@ -116,18 +112,18 @@ object Jobs {
         } finally {
             file.delete()
         }
-        finishOne(packId, message)
+        finishOne(message)
     }
 
-    private fun finishOne(packId: String, message: String?) {
+    private fun finishOne(message: String?) {
         val left = remaining.decrementAndGet()
-        status = if (left > 0) Status(packId, status?.text ?: "", left) else null
+        status = if (left > 0) Status(status?.text ?: "", left) else null
         if (left <= 0) cancelRequested = false
         post(message)
     }
 
-    private fun update(packId: String, text: String) {
-        status = Status(packId, text, remaining.get())
+    private fun update(text: String) {
+        status = Status(text, remaining.get())
         post(null)
     }
 

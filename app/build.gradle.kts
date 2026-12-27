@@ -13,8 +13,9 @@ android {
         applicationId = "dev.gifstickers.app"
         minSdk = 29 // Android 10: ImageDecoder, MediaStore.Downloads, DayNight theme
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -42,4 +43,9 @@ kotlin {
     }
 }
 
-// No dependencies: framework widgets only, plus the Kotlin standard library the plugin adds.
+// The app itself has no dependencies (framework widgets + Kotlin stdlib); AndroidX is test-only.
+dependencies {
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+}

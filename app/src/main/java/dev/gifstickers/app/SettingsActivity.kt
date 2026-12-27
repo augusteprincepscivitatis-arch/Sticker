@@ -6,7 +6,6 @@ import android.view.MenuItem
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -16,8 +15,6 @@ import dev.gifstickers.app.core.LongGifMode
 class SettingsActivity : Activity() {
 
     private lateinit var settings: StickerSettings
-    private lateinit var publisher: EditText
-    private lateinit var emoji: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,32 +65,12 @@ class SettingsActivity : Activity() {
             settings.longMode,
         ) { settings.longMode = it }
 
-        col.section("Default emoji", "WhatsApp uses it to suggest the sticker. You can change it per sticker.")
-        emoji = EditText(this).apply {
-            setText(settings.defaultEmoji)
-            setSingleLine()
-        }
-        col.addView(emoji, matchWrap())
-
-        col.section("Publisher", "Shown under the pack name in WhatsApp, for new packs.")
-        publisher = EditText(this).apply {
-            setText(settings.publisher)
-            setSingleLine()
-        }
-        col.addView(publisher, matchWrap())
-
         col.addView(label(
             "Changes apply to GIFs you add from now on.",
             13f, secondary = true,
         ).apply { setPadding(0, dp(24), 0, 0) }, matchWrap())
 
         setContentView(ScrollView(this).apply { addView(col) })
-    }
-
-    override fun onPause() {
-        super.onPause()
-        settings.publisher = publisher.text.toString()
-        Emoji.split(emoji.text.toString()).takeIf { it.isNotEmpty() }?.let { settings.defaultEmoji = it.joinToString("") }
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {

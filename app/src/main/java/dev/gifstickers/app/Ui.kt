@@ -1,23 +1,18 @@
 package dev.gifstickers.app
 
-import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.graphics.ImageDecoder
 import android.graphics.Typeface
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.icu.text.BreakIterator
 import android.os.Handler
 import android.os.Looper
-import android.text.InputType
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -25,6 +20,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.util.Locale
+import java.util.WeakHashMap
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
@@ -72,61 +68,43 @@ fun formatSize(bytes: Int): String = if (bytes < 1024) "$bytes B" else "${(bytes
 
 fun formatSeconds(ms: Int): String = String.format(Locale.US, "%.1f s", ms / 1000.0)
 
-/** Text input dialog. */
-fun Activity.prompt(title: String, initial: String, hint: String = "", onOk: (String) -> Unit) {
-    val input = EditText(this).apply {
-        setText(initial)
-        this.hint = hint
-        setSingleLine()
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-        setSelection(text.length)
-    }
-    val box = FrameLayout(this).apply {
-        setPadding(dp(20), dp(8), dp(20), 0)
-        addView(input)
-    }
-    AlertDialog.Builder(this)
-        .setTitle(title)
-        .setView(box)
-        .setPositiveButton(android.R.string.ok) { _, _ -> onOk(input.text.toString()) }
-        .setNegativeButton(android.R.string.cancel, null)
-        .show()
+fun View.visibleIf(show: Boolean) {
+    visibility = if (show) View.VISIBLE else View.GONE
 }
 
-/** A FrameLayout that is as tall as it is wide (grid cells). */
-class SquareFrame(context: Context) : FrameLayout(context) {
+/** One square grid cell: animated preview plus a size caption. Holds its own views. */
+class ResultCell(context: Context) : FrameLayout(context) {
+    val image = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        val p = context.dp(6)
+        setPadding(p, p, p, p)
+    }
+    val caption = context.label("", 11f, secondary = true).apply {
+        setPadding(context.dp(6), context.dp(2), context.dp(8), context.dp(4))
+    }
+
+    init {
+        background = context.roundedBackground(0x10)
+        addView(image, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        addView(caption, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END))
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        super.onMeasure(widthMeasureSpec, widthMeasureSpec)
+        super.onMeasure(widthMeasureSpec, widthMeasureSpec) // as tall as wide
     }
 }
 
-object Emoji {
-    /** Splits text into up to 3 emoji (grapheme clusters), ignoring spaces and commas. */
-    fun split(text: String): List<String> {
-        val out = ArrayList<String>()
-        val it = BreakIterator.getCharacterInstance()
-        it.setText(text)
-        var start = it.first()
-        var end = it.next()
-        while (end != BreakIterator.DONE && out.size < 3) {
-            val g = text.substring(start, end)
-            if (g.isNotBlank() && g != ",") out.add(g)
-            start = end
-            end = it.next()
-        }
-        return out
-    }
-}
-
-/** Decodes sticker previews off the main thread and keeps them animating. */
+/** Decodes previews off the main thread and keeps them animating. Main-thread API. */
 object Previews {
     private val pool = Executors.newFixedThreadPool(2)
     private val main = Handler(Looper.getMainLooper())
     private val cache = LruCache<String, Drawable>(48)
+    /** Which file each ImageView should currently show; guards against recycled views. */
+    private val wanted = WeakHashMap<ImageView, String>()
 
     fun load(view: ImageView, file: File, sizePx: Int) {
         val key = file.absolutePath + "@" + file.lastModified()
-        view.tag = key
+        wanted[view] = key
         cache.get(key)?.let {
             show(view, it)
             return
@@ -144,7 +122,7 @@ object Previews {
             if (d != null) {
                 main.post {
                     cache.put(key, d)
-                    if (view.tag == key) show(view, d)
+                    if (wanted[view] == key) show(view, d)
                 }
             }
         }
@@ -154,8 +132,4 @@ object Previews {
         view.setImageDrawable(d)
         (d as? AnimatedImageDrawable)?.start()
     }
-}
-
-fun View.visibleIf(show: Boolean) {
-    visibility = if (show) View.VISIBLE else View.GONE
 }
