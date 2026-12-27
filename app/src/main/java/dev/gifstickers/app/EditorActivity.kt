@@ -27,6 +27,8 @@ class EditorActivity : Activity() {
     internal lateinit var crop: CropView
     internal lateinit var createButton: Button
     @Volatile internal var loaded = false
+    /** Lifecycle trail, for tests and bug reports. */
+    internal val events: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
 
     private lateinit var settings: StickerSettings
     private lateinit var info: TextView
@@ -131,6 +133,7 @@ class EditorActivity : Activity() {
     }
 
     private fun load() {
+        events.add("load ${Session.progress}")
         loaded = false
         createButton.isEnabled = false
         val item = Session.current ?: run {
@@ -194,17 +197,20 @@ class EditorActivity : Activity() {
     private fun create() {
         val item = Session.current ?: return
         item.framing = crop.framing
+        events.add("create ${item.name}")
         startActivityForResult(Intent(this, PreviewActivity::class.java), REQ_PREVIEW)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        events.add("result $requestCode $resultCode")
         // RESULT_OK = saved or discarded; anything else = back to editing this one
         if (requestCode == REQ_PREVIEW && resultCode == RESULT_OK) next()
     }
 
     private fun next() {
         Session.advance()
+        events.add("next -> ${Session.current?.name ?: "done"}")
         if (Session.current != null) load() else finish()
     }
 }

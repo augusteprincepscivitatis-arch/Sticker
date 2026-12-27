@@ -47,6 +47,14 @@ class SmokeTest {
         }
     }
 
+    /** Reads app state on the main thread, so several values are read consistently. */
+    private fun <T> onMain(block: () -> T): T {
+        var r: Any? = null
+        instr.runOnMainSync { r = block() }
+        @Suppress("UNCHECKED_CAST")
+        return r as T
+    }
+
     private fun findGrid(v: View): GridView? {
         if (v is GridView) return v
         if (v is ViewGroup) for (i in 0 until v.childCount) findGrid(v.getChildAt(i))?.let { return it }
@@ -114,7 +122,7 @@ class SmokeTest {
             var editor: EditorActivity? = null
             scenario.onActivity { editor = it }
             val e = editor!!
-            waitFor(30_000, "editor to load") { e.loaded }
+            waitFor(30_000, "editor to load") { onMain { e.loaded && e.createButton.isEnabled } }
             Thread.sleep(800) // let the animated GIF draw a few frames
 
             // pick "Fill", nudge it like a drag, create
@@ -134,13 +142,23 @@ class SmokeTest {
             waitFor(30_000, "save") { ResultStore.all().size >= before + 1 }
 
             // the editor moves on to the second GIF
-            waitFor(30_000, "second GIF in editor") { e.loaded && Session.progress.first == 2 }
+            waitFor(30_000, "second GIF in editor; events=${e.events}") {
+                onMain { Session.progress.first == 2 && e.loaded && e.createButton.isEnabled }
+            }
             instr.runOnMainSync { e.createButton.performClick() }
             val p2 = previews.waitForActivityWithTimeout(30_000) as PreviewActivity?
             assertNotNull("second preview didn't open", p2)
+            assertTrue("got the first preview again", p2 !== p)
             waitFor(120_000, "second GIF") { p2!!.gifReady }
             instr.runOnMainSync { p2!!.discardButton.performClick() }
-            waitFor(10_000, "editor to close") { e.isFinishing || e.isDestroyed }
+            val end = System.currentTimeMillis() + 15_000
+            while (!onMain { e.isFinishing || e.isDestroyed }) {
+                if (System.currentTimeMillis() > end) {
+                    fail("editor didn't close after the last GIF. events=${e.events} progress=${Session.progress} " +
+                        "current=${Session.current?.name} p2.finishing=${p2!!.isFinishing} p2.destroyed=${p2.isDestroyed}")
+                }
+                Thread.sleep(200)
+            }
         }
         instr.removeMonitor(previews)
         assertEquals("saved count", (before + 1).toLong(), ResultStore.all().size.toLong())
