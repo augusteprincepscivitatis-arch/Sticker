@@ -48,13 +48,13 @@ class ShareProvider : ContentProvider() {
         sortOrder: String?,
     ): Cursor {
         val (r, f) = resultFor(uri)
-        val name = r.source.substringBeforeLast('.').ifEmpty { "sticker" } + ".webp"
+        val name = r.source.substringBeforeLast('.').ifEmpty { "sticker" } + "_square.gif"
         val c = MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE))
         c.addRow(arrayOf<Any?>(name, f.length()))
         return c
     }
 
-    override fun getType(uri: Uri): String = "image/webp"
+    override fun getType(uri: Uri): String = "image/gif"
 
     override fun insert(uri: Uri, values: ContentValues?): Uri = throw UnsupportedOperationException()
 

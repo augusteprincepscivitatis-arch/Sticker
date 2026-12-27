@@ -19,6 +19,17 @@
             </intent-filter>
         </activity>
 
+        <!-- configChanges: rotating keeps the editor and the running conversion alive -->
+        <activity
+            android:name=".EditorActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+
+        <activity
+            android:name=".PreviewActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+
         <activity
             android:name=".SettingsActivity"
             android:exported="false" />
@@ -42,7 +53,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Temporary read access for "Share" on a single sticker. -->
+        <!-- Temporary read access for "Share" on a single GIF. -->
         <provider
             android:name=".ShareProvider"
             android:authorities="${applicationId}.share"

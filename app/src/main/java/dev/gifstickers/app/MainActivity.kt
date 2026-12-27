@@ -18,7 +18,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 
-/** The whole app: add GIFs, get WhatsApp-ready animated WebP stickers back. */
+/** Home: your finished square GIFs, and the button to make more. */
 class MainActivity : Activity() {
 
     companion object {
@@ -33,10 +33,6 @@ class MainActivity : Activity() {
     private val adapter = ResultAdapter()
 
     private val storeListener: () -> Unit = { refresh() }
-    private val jobsListener = Jobs.Listener { message ->
-        showProgress()
-        message?.let { toast(it) }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,17 +48,14 @@ class MainActivity : Activity() {
             addView(ProgressBar(context).apply { isIndeterminate = true }, LinearLayout.LayoutParams(dp(22), dp(22)))
             progressText = label("", 14f).apply { setPadding(dp(12), 0, dp(8), 0) }
             addView(progressText, weighted())
-            addView(Button(context, null, android.R.attr.borderlessButtonStyle).apply {
-                text = "Cancel"
-                setOnClickListener { Jobs.cancel() }
-            })
         }
+        progressRow.visibleIf(false)
         root.addView(progressRow, matchWrap())
 
         hint = label(
             "Tap “Add GIFs”, or share GIFs to this app from your gallery, browser or keyboard.\n\n" +
-                "Each one comes out as a 512×512 animated WebP, the format WhatsApp stickers use: at most 10 seconds " +
-                "and under the size limit, at the best quality that fits. Results are saved to ${ResultStore.FOLDER}.",
+                "For each one you choose how it becomes square, preview the result, and save it. " +
+                "Saved GIFs go to ${ResultStore.FOLDER}.",
             15f, secondary = true,
         ).apply { setPadding(dp(24), dp(24), dp(24), dp(24)) }
         root.addView(hint, matchWrap())
@@ -91,15 +84,12 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         ResultStore.addListener(storeListener)
-        Jobs.addListener(jobsListener)
         refresh()
-        showProgress()
     }
 
     override fun onPause() {
         super.onPause()
         ResultStore.removeListener(storeListener)
-        Jobs.removeListener(jobsListener)
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -116,11 +106,7 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
-        val s = StickerSettings(this)
-        limits.text = buildString {
-            append("512×512 · max ${s.maxKb} KB · max 10 s · up to ${s.maxFps} fps")
-            if (s.maxFrames > 0) append(" · max ${s.maxFrames} frames")
-        }
+        limits.text = StickerSettings(this).summary()
         val results = ResultStore.all()
         adapter.results = results
         adapter.notifyDataSetChanged()
@@ -128,11 +114,6 @@ class MainActivity : Activity() {
         grid.visibleIf(results.isNotEmpty())
     }
 
-    private fun showProgress() {
-        val s = Jobs.status
-        progressRow.visibleIf(s != null)
-        if (s != null) progressText.text = if (s.remaining > 1) "${s.text}\n${s.remaining} GIFs left" else s.text
-    }
 
     private fun pickGifs() {
         val intent = Intent(Intent.ACTION_GET_CONTENT)
@@ -156,7 +137,13 @@ class MainActivity : Activity() {
         } else {
             data.data?.let { uris.add(it) }
         }
-        Jobs.enqueue(this, uris)
+        progressText.text = "Importing…"
+        progressRow.visibleIf(true)
+        Session.import(this, uris) { count, errors ->
+            progressRow.visibleIf(false)
+            if (errors.isNotEmpty()) toast(errors.joinToString("\n"))
+            if (count > 0) startActivity(Intent(this, EditorActivity::class.java))
+        }
     }
 
     private fun resultMenu(r: StickerResult) {
@@ -166,7 +153,7 @@ class MainActivity : Activity() {
                 when (which) {
                     0 -> share(r)
                     1 -> AlertDialog.Builder(this)
-                        .setMessage("Delete this sticker? This also removes it from ${ResultStore.FOLDER}.")
+                        .setMessage("Delete this GIF? This also removes it from ${ResultStore.FOLDER}.")
                         .setPositiveButton("Delete") { _, _ -> ResultStore.delete(r.file) }
                         .setNegativeButton(android.R.string.cancel, null)
                         .show()
@@ -178,11 +165,11 @@ class MainActivity : Activity() {
     private fun share(r: StickerResult) {
         val uri = ShareProvider.uriFor(this, r.file)
         val send = Intent(Intent.ACTION_SEND)
-            .setType("image/webp")
+            .setType("image/gif")
             .putExtra(Intent.EXTRA_STREAM, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         send.clipData = ClipData.newRawUri("sticker", uri)
-        startActivity(Intent.createChooser(send, "Share sticker"))
+        startActivity(Intent.createChooser(send, "Share GIF"))
     }
 
     private inner class ResultAdapter : BaseAdapter() {

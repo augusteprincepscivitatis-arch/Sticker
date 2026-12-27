@@ -24,11 +24,17 @@ class SettingsActivity : Activity() {
 
         val col = vertical(dp(20))
 
-        col.section("Size limit", "WhatsApp rejects animated stickers over 500 KB. Lower means faster to send, but blurrier.")
+        col.section("Size", "Width and height of the square GIF. Smaller means a much smaller file.")
         col.choice(
-            listOf("500 KB (WhatsApp maximum)" to 500, "400 KB" to 400, "300 KB" to 300, "200 KB" to 200, "100 KB" to 100),
-            settings.maxKb,
-        ) { settings.maxKb = it }
+            listOf("512 × 512 (sticker size)" to 512, "384 × 384" to 384, "320 × 320" to 320, "256 × 256" to 256),
+            settings.size,
+        ) { settings.size = it }
+
+        col.section("Frame limit", "Frames get evenly dropped above this. Timing stays the same.")
+        col.choice(
+            listOf("70 frames" to 70, "30 frames" to 30, "50 frames" to 50, "100 frames" to 100, "No limit" to 0),
+            settings.maxFrames,
+        ) { settings.maxFrames = it }
 
         col.section("Frame rate cap", "Frames above this rate are dropped. GIFs that are already slower stay untouched.")
         col.choice(
@@ -36,37 +42,33 @@ class SettingsActivity : Activity() {
             settings.maxFps,
         ) { settings.maxFps = it }
 
-        col.section(
-            "Frame limit",
-            "WhatsApp has no frame limit of its own; what counts is the 500 KB. With no fixed limit, frames are " +
-                "only dropped when even lower quality can't fit. A fixed limit trades smoothness for sharper frames.",
-        )
+        col.section("File size limit", "With a limit, colours go down first (to 64 at most), then frames, until it fits.")
         col.choice(
-            listOf("No fixed limit" to 0, "30 frames" to 30, "50 frames" to 50, "70 frames" to 70, "100 frames" to 100),
-            settings.maxFrames,
-        ) { settings.maxFrames = it }
+            listOf("No limit" to 0, "5 MB" to 5 * 1024, "2 MB" to 2 * 1024, "1 MB" to 1024, "500 KB" to 500),
+            settings.maxKb,
+        ) { settings.maxKb = it }
 
-        col.section("Shape", "Stickers are always 512×512.")
+        col.section("Colours", "GIFs can have up to 256. Fewer colours, smaller file.")
         col.choice(
-            listOf("Fit whole GIF (transparent edges)" to FitMode.FIT, "Crop to fill the square" to FitMode.CROP),
-            settings.fit,
-        ) { settings.fit = it }
+            listOf("256 colours" to 256, "128 colours" to 128, "64 colours" to 64, "32 colours" to 32),
+            settings.colors,
+        ) { settings.colors = it }
 
         col.addView(Switch(this).apply {
-            text = "Rounded corners"
-            isChecked = settings.rounded
+            text = "Dithering (smoother gradients, bigger file)"
+            isChecked = settings.dither
             setPadding(0, dp(18), 0, dp(4))
-            setOnCheckedChangeListener { _, on -> settings.rounded = on }
+            setOnCheckedChangeListener { _, on -> settings.dither = on }
         }, matchWrap())
 
-        col.section("GIFs longer than 10 seconds", "WhatsApp's hard limit is 10 seconds.")
+        col.section("GIFs longer than 10 seconds", "WhatsApp stickers can't be longer than 10 seconds.")
         col.choice(
             listOf("Speed up to fit" to LongGifMode.SPEED_UP, "Cut at 10 seconds" to LongGifMode.CUT),
             settings.longMode,
         ) { settings.longMode = it }
 
         col.addView(label(
-            "Changes apply to GIFs you add from now on.",
+            "Squaring (fit, fill, stretch, background, rounded corners) is chosen per GIF in the editor.",
             13f, secondary = true,
         ).apply { setPadding(0, dp(24), 0, 0) }, matchWrap())
 

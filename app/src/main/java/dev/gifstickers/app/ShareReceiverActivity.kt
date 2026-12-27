@@ -9,7 +9,7 @@ import android.os.Parcelable
 
 /**
  * Target for "Share → GIF Stickers". Invisible: copies the shared GIFs while it still holds
- * the sender's read permission, queues them, then opens the app to show progress.
+ * the sender's read permission, then opens the editor on them (home screen behind it).
  */
 class ShareReceiverActivity : Activity() {
 
@@ -22,11 +22,17 @@ class ShareReceiverActivity : Activity() {
             finish()
             return
         }
-        Jobs.enqueue(this, uris) {
-            startActivity(
-                Intent(this, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            )
+        Session.import(this, uris) { count, errors ->
+            if (errors.isNotEmpty()) toast(errors.joinToString("\n"))
+            if (count > 0) {
+                startActivities(
+                    arrayOf(
+                        Intent(this, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                        Intent(this, EditorActivity::class.java),
+                    )
+                )
+            }
             finish()
         }
     }

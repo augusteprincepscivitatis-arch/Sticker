@@ -1,7 +1,12 @@
 package dev.gifstickers.app
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas
 import android.graphics.ImageDecoder
+import android.graphics.Paint
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
@@ -64,9 +69,30 @@ fun Context.roundedBackground(alpha: Int = 0x18, radiusDp: Int = 14) = GradientD
     cornerRadius = dp(radiusDp).toFloat()
 }
 
-fun formatSize(bytes: Int): String = if (bytes < 1024) "$bytes B" else "${(bytes + 512) / 1024} KB"
+fun formatSize(bytes: Int): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${(bytes + 512) / 1024} KB"
+    else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+}
 
 fun formatSeconds(ms: Int): String = String.format(Locale.US, "%.1f s", ms / 1000.0)
+
+/** Checkerboard for showing transparency. */
+fun checkerShader(context: Context): Shader {
+    val t = context.dp(8)
+    val bmp = Bitmap.createBitmap(2 * t, 2 * t, Bitmap.Config.ARGB_8888)
+    val c = Canvas(bmp)
+    c.drawColor(0xFFFFFFFF.toInt())
+    val p = Paint().apply { color = 0xFFDCDCDC.toInt() }
+    c.drawRect(0f, 0f, t.toFloat(), t.toFloat(), p)
+    c.drawRect(t.toFloat(), t.toFloat(), 2f * t, 2f * t, p)
+    return BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+}
+
+/** Dims the buttons that aren't [chosen], like a simple segmented control. */
+fun <K> highlight(buttons: Map<K, android.widget.Button>, chosen: K?) {
+    for ((k, b) in buttons) b.alpha = if (k == chosen) 1f else 0.5f
+}
 
 fun View.visibleIf(show: Boolean) {
     visibility = if (show) View.VISIBLE else View.GONE

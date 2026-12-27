@@ -8,7 +8,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.util.AtomicFile
 import android.util.Log
-import dev.gifstickers.app.core.PipelineResult
+import dev.gifstickers.app.core.GifResult
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -24,14 +24,14 @@ class StickerResult(
     val bytes: Int,
     val frames: Int,
     val durationMs: Int,
-    val quality: Int,
+    val colors: Int,
     /** The copy in Pictures/GIF Stickers, if saving it worked. */
     val savedUri: String?,
 )
 
 /**
- * The optimised stickers: kept in app storage (for the list, previews and sharing) with a
- * copy saved to Pictures/GIF Stickers, where galleries and sticker apps can find it.
+ * The finished GIFs: kept in app storage (for the list, previews and sharing) with a copy
+ * saved to Pictures/GIF Stickers, where galleries and sticker apps can find it.
  */
 object ResultStore {
     const val FOLDER = "Pictures/GIF Stickers"
@@ -59,12 +59,12 @@ object ResultStore {
     fun removeListener(l: () -> Unit) = listeners.remove(l)
 
     @Synchronized
-    fun add(result: PipelineResult, source: String): StickerResult {
+    fun add(result: GifResult, source: String): StickerResult {
         val base = source.substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N} _-]"), "_").trim().ifEmpty { "sticker" }.take(60)
-        val name = "${System.currentTimeMillis()}_${counter++}.webp"
-        writeAtomically(file(name), result.webp)
-        val saved = saveToPictures("$base.webp", result.webp)
-        val r = StickerResult(name, source, result.webp.size, result.frames, result.durationMs, result.quality, saved?.toString())
+        val name = "${System.currentTimeMillis()}_${counter++}.gif"
+        writeAtomically(file(name), result.gif)
+        val saved = saveToPictures("${base}_square.gif", result.gif)
+        val r = StickerResult(name, source, result.gif.size, result.frames, result.durationMs, result.colors, saved?.toString())
         results.add(0, r)
         saveAndNotify()
         return r
@@ -90,7 +90,7 @@ object ResultStore {
         val resolver = app.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-            put(MediaStore.MediaColumns.MIME_TYPE, "image/webp")
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/gif")
             put(MediaStore.MediaColumns.RELATIVE_PATH, FOLDER)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
@@ -119,7 +119,7 @@ object ResultStore {
                     .put("bytes", r.bytes)
                     .put("frames", r.frames)
                     .put("durationMs", r.durationMs)
-                    .put("quality", r.quality)
+                    .put("colors", r.colors)
                     .put("savedUri", r.savedUri ?: "")
             )
         }
@@ -138,7 +138,7 @@ object ResultStore {
                 results.add(
                     StickerResult(
                         name, o.optString("source"), o.optInt("bytes"), o.optInt("frames"),
-                        o.optInt("durationMs"), o.optInt("quality"), o.optString("savedUri").ifEmpty { null },
+                        o.optInt("durationMs"), o.optInt("colors"), o.optString("savedUri").ifEmpty { null },
                     )
                 )
             }

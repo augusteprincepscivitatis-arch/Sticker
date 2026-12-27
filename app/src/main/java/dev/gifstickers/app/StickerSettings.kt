@@ -1,46 +1,76 @@
 package dev.gifstickers.app
 
 import android.content.Context
+import dev.gifstickers.app.core.GifOptions
 import dev.gifstickers.app.core.LongGifMode
-import dev.gifstickers.app.core.PipelineOptions
 
-enum class FitMode { FIT, CROP }
+/** How the editor starts out for a new GIF (the last choice is remembered). */
+enum class SquareMode { FIT, FILL, STRETCH }
 
-/** User-tunable optimisation settings, stored in SharedPreferences. */
+/** User settings, stored in SharedPreferences. */
 class StickerSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    var maxKb: Int
-        get() = prefs.getInt("maxKb", 500)
-        set(v) = prefs.edit().putInt("maxKb", v).apply()
+    /** Output side in pixels. */
+    var size: Int
+        get() = prefs.getInt("size", 512)
+        set(v) = prefs.edit().putInt("size", v).apply()
 
     var maxFps: Int
         get() = prefs.getInt("maxFps", 25)
         set(v) = prefs.edit().putInt("maxFps", v).apply()
 
-    /** 0 = no fixed cap (frames only get dropped when the size budget needs it). */
+    /** 0 = no cap. */
     var maxFrames: Int
-        get() = prefs.getInt("maxFrames", 0)
-        set(v) = prefs.edit().putInt("maxFrames", v).apply()
+        get() = prefs.getInt("gifMaxFrames", 70)
+        set(v) = prefs.edit().putInt("gifMaxFrames", v).apply()
 
-    var fit: FitMode
-        get() = enumValue(prefs.getString("fit", null), FitMode.FIT)
-        set(v) = prefs.edit().putString("fit", v.name).apply()
+    /** 0 = no limit. */
+    var maxKb: Int
+        get() = prefs.getInt("gifMaxKb", 0)
+        set(v) = prefs.edit().putInt("gifMaxKb", v).apply()
 
-    var rounded: Boolean
-        get() = prefs.getBoolean("rounded", true)
-        set(v) = prefs.edit().putBoolean("rounded", v).apply()
+    var colors: Int
+        get() = prefs.getInt("colors", 256)
+        set(v) = prefs.edit().putInt("colors", v).apply()
+
+    var dither: Boolean
+        get() = prefs.getBoolean("dither", false)
+        set(v) = prefs.edit().putBoolean("dither", v).apply()
 
     var longMode: LongGifMode
         get() = enumValue(prefs.getString("longMode", null), LongGifMode.SPEED_UP)
         set(v) = prefs.edit().putString("longMode", v.name).apply()
 
-    fun pipelineOptions() = PipelineOptions(
-        maxBytes = maxKb * 1024,
+    // editor defaults
+    var lastMode: SquareMode
+        get() = enumValue(prefs.getString("lastMode", null), SquareMode.FIT)
+        set(v) = prefs.edit().putString("lastMode", v.name).apply()
+
+    var lastBackground: Int
+        get() = prefs.getInt("lastBackground", 0)
+        set(v) = prefs.edit().putInt("lastBackground", v).apply()
+
+    var lastRounded: Boolean
+        get() = prefs.getBoolean("lastRounded", false)
+        set(v) = prefs.edit().putBoolean("lastRounded", v).apply()
+
+    fun gifOptions() = GifOptions(
+        size = size,
         maxFps = maxFps,
         maxFrames = maxFrames,
         longMode = longMode,
+        maxBytes = maxKb * 1024,
+        colors = colors,
+        dither = dither,
     )
+
+    fun summary(): String = buildString {
+        append("${size}×$size GIF · ")
+        append(if (maxFrames > 0) "max $maxFrames frames" else "no frame limit")
+        append(" · max 10 s · up to $maxFps fps")
+        append(if (maxKb > 0) " · under ${formatSize(maxKb * 1024)}" else " · no size limit")
+    }
 
     private inline fun <reified T : Enum<T>> enumValue(name: String?, default: T): T =
         enumValues<T>().firstOrNull { it.name == name } ?: default
