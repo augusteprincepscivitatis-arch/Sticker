@@ -30,8 +30,9 @@ class SettingsActivity : Activity() {
         col.addView(label("Stickers", 20f, bold = true), matchWrap())
         col.section(
             "Frame rate",
-            "Kept as long as WhatsApp's 500 KB allow: detail goes first (quality, then shimmer freezing), " +
-                "frames per second last. Slower GIFs keep their own rhythm.",
+            "The most frames per second a sticker gets. WhatsApp allows 500 KB per sticker: when a grainy GIF " +
+                "doesn't fit, the frame rate goes down to 15 fps before the picture gets blocky patches. " +
+                "Slower GIFs keep their own rhythm.",
         )
         col.choice(
             listOf("25 fps" to 25, "30 fps" to 30, "20 fps" to 20, "15 fps" to 15),
@@ -39,9 +40,16 @@ class SettingsActivity : Activity() {
         ) { settings.stickerFps = it }
 
         col.addView(Switch(this).apply {
-            text = "Freeze background shimmer (dither, camera noise) so motion gets the bytes"
-            isChecked = settings.freezeNoise
+            text = "Frame rate first: keep the frame rate even if grainy GIFs get blocky patches"
+            isChecked = settings.framesFirst
             setPadding(0, dp(18), 0, dp(4))
+            setOnCheckedChangeListener { _, on -> settings.framesFirst = on }
+        }, matchWrap())
+
+        col.addView(Switch(this).apply {
+            text = "Freeze background shimmer (dither, camera grain) so motion gets the bytes"
+            isChecked = settings.freezeNoise
+            setPadding(0, dp(12), 0, dp(4))
             setOnCheckedChangeListener { _, on -> settings.freezeNoise = on }
         }, matchWrap())
 

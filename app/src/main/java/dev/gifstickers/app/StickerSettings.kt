@@ -23,6 +23,11 @@ class StickerSettings(context: Context) {
         get() = prefs.getBoolean("freezeNoise", true)
         set(v) = prefs.edit().putBoolean("freezeNoise", v).apply()
 
+    /** Keep the frame rate even when that takes strong freezing (blocky patches). */
+    var framesFirst: Boolean
+        get() = prefs.getBoolean("framesFirst", false)
+        set(v) = prefs.edit().putBoolean("framesFirst", v).apply()
+
     var publisher: String
         get() = prefs.getString("publisher", null)?.takeIf { it.isNotBlank() } ?: "GIF Stickers"
         set(v) = prefs.edit().putString("publisher", v.trim()).apply()
@@ -36,7 +41,7 @@ class StickerSettings(context: Context) {
         get() = prefs.getString("lastPack", null)
         set(v) = prefs.edit().putString("lastPack", v).apply()
 
-    fun pipelineOptions() = PipelineOptions(fps = stickerFps, longMode = longMode, freezeNoise = freezeNoise)
+    fun pipelineOptions() = PipelineOptions(fps = stickerFps, longMode = longMode, freezeNoise = freezeNoise, framesFirst = framesFirst)
 
     // --- GIF export ---------------------------------------------------------------------
 

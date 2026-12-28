@@ -22,13 +22,13 @@ that file, through the standard sticker-pack content provider.
 WhatsApp's limits (github.com/WhatsApp/stickers, StickerPackValidator): animated WebP, 512 × 512,
 ≤ 500 KB, ≤ 10 s, frames ≥ 8 ms; pack 3–30 stickers, tray icon 96 × 96 PNG ≤ 50 KB.
 
-Inside 500 KB, in this order:
+Inside 500 KB:
 
-1. **Steady frame rate**: frames are resampled on a constant clock (25 fps by default; slower GIFs keep their own rhythm), so no frame shows longer than its neighbours.
-2. **Quality**: WebP quality is searched down to a floor before anything else gives.
-3. **Shimmer freezing**: 16 × 16 blocks whose colour barely changes (dither noise, compression grain) are kept from the previous frame, so the bytes go to the parts that move. Tried at three strengths.
+1. **Steady frame rate**: frames are resampled on a constant clock (up to 25 fps by default; slower GIFs keep their own rhythm), so no frame shows longer than its neighbours.
+2. **Shimmer freezing**: 16 × 16 blocks whose colour barely changes (dither noise, camera grain) are kept from the previous frame, so the bytes go to the parts that move.
+3. **Quality** is searched as high as the size allows.
 4. **Partial frames**: each frame stores only the changed rectangle, unchanged pixels transparent and blended over the previous frame where that's exact.
-5. Only then fewer frames per second (20, 15, 12, 10, 8, 6).
+5. **Picture first**: strong freezing leaves blocky patches in grainy GIFs, so the frame rate goes down (20, then 15 fps) before the freezing gets stronger than the gentle level. Below that: stronger freezing, then 12, 10, 8, 6 fps. *Frame rate first* in Settings keeps the frame rate instead.
 
 GIFs longer than 10 s are sped up or cut (Settings).
 

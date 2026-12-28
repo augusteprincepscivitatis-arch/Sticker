@@ -22,6 +22,11 @@ class PipelineOptions(
     val longMode: LongGifMode = LongGifMode.SPEED_UP,
     /** Freeze picture areas that only shimmer (GIF dither, camera noise) so real motion gets the bytes. */
     val freezeNoise: Boolean = true,
+    /**
+     * Keep the frame rate even if that takes strong freezing (blocky patches in grainy GIFs).
+     * Off: the frame rate goes down to 15 fps first.
+     */
+    val framesFirst: Boolean = false,
     val size: Int = 512,
     val threads: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 4),
     /** Rendered frame crops are kept in memory up to this many pixels; beyond that each pass re-decodes. */
@@ -52,10 +57,12 @@ class StickerTooBigException(message: String) : Exception(message)
  *
  * What makes it smooth, learned from measuring real stickers:
  * 1. Steady timing: frames are resampled to a constant rate ([Timeline.steady]).
- * 2. The frame rate is the last thing to give up. Detail goes first: quality drops, and
- *    picture areas that only shimmer are frozen in 16 x 16 blocks, so the bytes go to the
- *    parts that really move.
- * 3. Each frame stores only the rectangle that changed; when it can, it is alpha-blended
+ * 2. Picture areas that only shimmer are frozen in 16 x 16 blocks, so the bytes go to the
+ *    parts that really move; quality is searched as high as the size allows.
+ * 3. Strong freezing leaves visible blocky patches in grainy GIFs, so by default the frame
+ *    rate goes down to 15 fps before freezing gets stronger than the gentle level
+ *    ([PipelineOptions.framesFirst] keeps the frame rate instead).
+ * 4. Each frame stores only the rectangle that changed; when it can, it is alpha-blended
  *    over the previous frame with unchanged pixels transparent, which costs almost nothing.
  */
 class StickerPipeline(
@@ -79,43 +86,58 @@ class StickerPipeline(
         // that's slower; then fallbacks, only used when nothing else fits.
         val base = maxOf(1000.0 / opts.fps, Timeline.sourceStepMs(delays, opts.longMode))
         val ladder = listOf(base) + listOf(20, 15, 12, 10, 8, 6).map { 1000.0 / it }.filter { it > base * 1.05 }
+        fun fps(stepMs: Double) = Math.round(1000.0 / stepMs).toInt()
+        fun levels(index: Int): List<Pair<Int, Int>> {
+            val last = index == ladder.size - 1
+            return if (!opts.freezeNoise) listOf(0 to (if (last) Q_FLOOR else Q_KEEP))
+            else FREEZE_LEVELS.mapIndexed { j, lv -> if (last && j == FREEZE_LEVELS.size - 1) lv.first to Q_FLOOR else lv }
+        }
+
+        // Which frame rate gets which freezing, in order of preference.
+        val attempts = ArrayList<Pair<Double, List<Pair<Int, Int>>>>()
+        if (opts.freezeNoise && !opts.framesFirst) {
+            // Picture first: strong freezing leaves blocky patches in grainy GIFs, so the frame
+            // rate drops to 15 fps before the freezing gets stronger than the gentle level.
+            for (stepMs in ladder) if (fps(stepMs) >= PICTURE_MIN_FPS) attempts.add(stepMs to listOf(FREEZE_LEVELS[0]))
+            for ((i, stepMs) in ladder.withIndex()) {
+                val f = fps(stepMs)
+                if (f > STRONG_MAX_FPS && i < ladder.size - 1) continue
+                attempts.add(stepMs to if (f >= PICTURE_MIN_FPS) levels(i).drop(1) else levels(i))
+            }
+        } else {
+            for ((i, stepMs) in ladder.withIndex()) attempts.add(stepMs to levels(i))
+        }
+
         val pool = Executors.newFixedThreadPool(opts.threads)
         try {
-            for ((step, stepMs) in ladder.withIndex()) {
+            // Cartoon-like GIFs usually fit untouched at high quality: try that first.
+            val topPlan = Timeline.steady(delays, base, opts.longMode)
+            onProgress("${fps(base)} fps · quality $Q_MAX")
+            val exact = prepare(topPlan, 0)
+            val exactBytes = encodePass(exact, Q_MAX, pool)
+            if (exactBytes.size <= opts.maxBytes) return result(exact, exactBytes, Q_MAX, fps(base))
+
+            for ((stepMs, lv) in attempts) {
                 val plan = Timeline.steady(delays, stepMs, opts.longMode)
-                val fps = Math.round(1000.0 / stepMs).toInt()
-                val lastStep = step == ladder.size - 1
-
-                // Cartoon-like GIFs usually fit untouched at high quality: try that first.
-                if (step == 0) {
-                    onProgress("$fps fps · quality $Q_MAX")
-                    val exact = prepare(plan, 0)
-                    val b = encodePass(exact, Q_MAX, pool)
-                    if (b.size <= opts.maxBytes) return result(exact, b, Q_MAX, fps)
-                }
-
-                // Give up detail before frames: stronger noise freezing, then lower quality.
-                // Find the gentlest freeze level that fits at its quality floor, then search
-                // for the best quality at that level.
-                val levels = if (!opts.freezeNoise) listOf(0 to (if (lastStep) Q_FLOOR else Q_KEEP))
-                else FREEZE_LEVELS.mapIndexed { j, lv -> if (lastStep && j == FREEZE_LEVELS.size - 1) lv.first to Q_FLOOR else lv }
+                val f = fps(stepMs)
+                // The gentlest freeze level that fits at its quality floor, then the best quality there.
                 var found: Triple<Prepared, Int, ByteArray>? = null
-                for ((freeze, floor) in levels) {
+                for ((freeze, floor) in lv) {
                     val p = prepare(plan, freeze)
-                    onProgress("$fps fps · smoothing ${freeze} · quality $floor")
+                    onProgress("$f fps · smoothing $freeze · quality $floor")
                     val b = encodePass(p, floor, pool)
                     if (b.size <= opts.maxBytes) {
                         found = Triple(p, floor, b)
                         break
                     }
                 }
-                val (p, floor, low) = found ?: continue // nothing fits at this rate: fewer frames per second
+                val (p, floor, low) = found ?: continue
                 var lo = floor
                 var loBytes = low
                 var hi = Q_MAX + 1
                 while (hi - lo > 4) {
                     val mid = (lo + hi) / 2
-                    onProgress("$fps fps · quality $mid")
+                    onProgress("$f fps · quality $mid")
                     val b = encodePass(p, mid, pool)
                     if (b.size <= opts.maxBytes) {
                         lo = mid
@@ -124,7 +146,7 @@ class StickerPipeline(
                         hi = mid
                     }
                 }
-                return result(p, loBytes, lo, fps)
+                return result(p, loBytes, lo, f)
             }
             throw StickerTooBigException("Can't get this GIF under ${opts.maxBytes / 1024} KB")
         } finally {
@@ -276,6 +298,12 @@ class StickerPipeline(
          * as real motion.
          */
         val FREEZE_LEVELS = listOf(10 to 40, 14 to 34, 18 to 28)
+
+        /** Picture first: below this frame rate, stronger freezing is allowed again. */
+        const val PICTURE_MIN_FPS = 15
+
+        /** Picture first: the highest frame rate that may use the stronger freeze levels. */
+        const val STRONG_MAX_FPS = 20
         private const val B = 16
 
         /**
