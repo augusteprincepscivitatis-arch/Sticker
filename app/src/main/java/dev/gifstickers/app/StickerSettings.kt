@@ -12,6 +12,15 @@ enum class SquareMode { FIT, FILL, STRETCH }
 class StickerSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    companion object {
+        /** WhatsApp's rules for animated stickers. */
+        const val OFFICIAL_SIZE = 512
+        const val OFFICIAL_KB = 500
+        const val MIN_SIZE = 150
+        const val MIN_KB = 100
+        const val MAX_KB = 1024
+    }
+
     // --- stickers -------------------------------------------------------------------------
 
     /** Target frame rate of the WebP sticker. */
@@ -41,7 +50,20 @@ class StickerSettings(context: Context) {
         get() = prefs.getString("lastPack", null)
         set(v) = prefs.edit().putString("lastPack", v).apply()
 
-    fun pipelineOptions() = PipelineOptions(fps = stickerFps, longMode = longMode, freezeNoise = freezeNoise, framesFirst = framesFirst)
+    /** Sticker canvas side. WhatsApp's rule is 512; smaller is smoother and sharper per pixel, shown upscaled. */
+    var stickerSize: Int
+        get() = prefs.getInt("stickerSize", OFFICIAL_SIZE).coerceIn(MIN_SIZE, OFFICIAL_SIZE)
+        set(v) = prefs.edit().putInt("stickerSize", v.coerceIn(MIN_SIZE, OFFICIAL_SIZE)).apply()
+
+    /** Largest sticker file in KB. WhatsApp's rule is 500. */
+    var stickerMaxKb: Int
+        get() = prefs.getInt("stickerMaxKb", OFFICIAL_KB).coerceIn(MIN_KB, MAX_KB)
+        set(v) = prefs.edit().putInt("stickerMaxKb", v.coerceIn(MIN_KB, MAX_KB)).apply()
+
+    fun pipelineOptions() = PipelineOptions(
+        fps = stickerFps, longMode = longMode, freezeNoise = freezeNoise, framesFirst = framesFirst,
+        size = stickerSize, maxBytes = stickerMaxKb * 1024,
+    )
 
     // --- GIF export ---------------------------------------------------------------------
 

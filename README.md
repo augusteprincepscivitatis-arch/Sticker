@@ -16,6 +16,7 @@ that file, through the standard sticker-pack content provider.
 - Editor: fit, fill, stretch, or drag and pinch the GIF into place; transparent, white or black background; optional rounded corners.
 - Preview plays the exact file WhatsApp will get, with its frame rate, frame count, length, size and quality → **Add to pack**, **Discard** or **Edit**. The menu has **Save as GIF instead**.
 - In a pack: **Add to WhatsApp** (3 to 30 stickers), per sticker emoji, pack icon, share, delete.
+- Preview sliders: **size** 150–512 px, **file size** 100–1024 KB, **frame rate** 10–30 fps, then **Make again**. **Send to WhatsApp** hands the file straight to WhatsApp, outside any pack. WhatsApp's pack rules are 512 px and 500 KB; stickers outside them may be rejected in packs. Smooth stickers seen in the wild break both rules (one measured: 150 × 150 px, 903 KB, 30 fps).
 
 ## The sticker encoder
 
@@ -24,9 +25,9 @@ WhatsApp's limits (github.com/WhatsApp/stickers, StickerPackValidator): animated
 
 Inside 500 KB:
 
-1. **Steady frame rate**: frames are resampled on a constant clock (up to 25 fps by default; slower GIFs keep their own rhythm), so no frame shows longer than its neighbours.
+1. **Even timing**: GIFs faster than the frame rate are resampled on a constant clock; GIFs no faster than it keep their own timing exactly (resampling a 28 fps GIF onto a 30 fps grid would show some frames twice as long).
 2. **Shimmer freezing**: 16 × 16 blocks whose colour barely changes (dither noise, camera grain) are kept from the previous frame, so the bytes go to the parts that move.
-3. **Quality** is searched as high as the size allows.
+3. **Quality** is searched as high as the size allows; without any freezing first, as long as quality stays at 60 or more.
 4. **Partial frames**: each frame stores only the changed rectangle, unchanged pixels transparent and blended over the previous frame where that's exact.
 5. **Picture first**: strong freezing leaves blocky patches in grainy GIFs, so the frame rate goes down (20, then 15 fps) before the freezing gets stronger than the gentle level. Below that: stronger freezing, then 12, 10, 8, 6 fps. *Frame rate first* in Settings keeps the frame rate instead.
 

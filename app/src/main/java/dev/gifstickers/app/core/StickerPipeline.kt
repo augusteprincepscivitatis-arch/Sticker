@@ -15,7 +15,7 @@ interface ImageOps {
     fun encodeWebp(pixels: IntArray, width: Int, height: Int, quality: Int): ByteArray
 }
 
-class PipelineOptions(
+data class PipelineOptions(
     val maxBytes: Int = 500 * 1024,
     /** Target frame rate. Only lowered when nothing else gets the sticker under [maxBytes]. */
     val fps: Int = 25,
@@ -44,6 +44,8 @@ class PipelineResult(
     val freeze: Int,
     /** The first frame, size x size ARGB, used for thumbnails and the tray icon. */
     val firstFrame: IntArray,
+    /** Side of the square canvas in pixels. */
+    val size: Int,
     /** The frame plan that produced this result (before identical frames were merged). */
     val plan: List<PlannedFrame>,
 )
@@ -53,11 +55,13 @@ class CancelledException : Exception("Cancelled")
 class StickerTooBigException(message: String) : Exception(message)
 
 /**
- * GIF in, WhatsApp sticker out: 512 x 512 animated WebP, at most 10 s, at most 500 KB.
+ * GIF in, WhatsApp sticker out: square animated WebP, at most 10 s, at most [PipelineOptions.maxBytes].
+ * WhatsApp's rules say 512 x 512 and 500 KB; smaller canvases and bigger files are opt-in.
  *
  * What makes it smooth, learned from measuring real stickers:
- * 1. Steady timing: frames are resampled to a constant rate ([Timeline.steady]).
- * 2. Picture areas that only shimmer are frozen in 16 x 16 blocks, so the bytes go to the
+ * 1. Even timing: GIFs faster than the target rate are resampled to a constant rate
+ *    ([Timeline.steady]); slower ones keep their own timing exactly ([Timeline.source]).
+ * 2. Picture areas that only shimmer are frozen in small blocks, so the bytes go to the
  *    parts that really move; quality is searched as high as the size allows.
  * 3. Strong freezing leaves visible blocky patches in grainy GIFs, so by default the frame
  *    rate goes down to 15 fps before freezing gets stronger than the gentle level
@@ -82,9 +86,15 @@ class StickerPipeline(
 
     fun run(): PipelineResult {
         val delays = IntArray(gif.frames.size) { gif.frames[it].delayMs }
-        // Frame steps to try, finest first: the target rate, or the source's own rhythm if
-        // that's slower; then fallbacks, only used when nothing else fits.
-        val base = maxOf(1000.0 / opts.fps, Timeline.sourceStepMs(delays, opts.longMode))
+        // Frame steps to try, finest first: the target rate, or the GIF's own timing if it's no
+        // faster than that; then fallbacks, only used when nothing else fits.
+        val target = 1000.0 / opts.fps
+        val active = Timeline.activeStepMs(delays, opts.longMode)
+        val ownTiming = active >= target * 0.95
+        val base = if (ownTiming) active else target
+        fun planFor(stepMs: Double) =
+            if (ownTiming && stepMs == base) Timeline.source(delays, opts.longMode)
+            else Timeline.steady(delays, stepMs, opts.longMode)
         val ladder = listOf(base) + listOf(20, 15, 12, 10, 8, 6).map { 1000.0 / it }.filter { it > base * 1.05 }
         fun fps(stepMs: Double) = Math.round(1000.0 / stepMs).toInt()
         fun levels(index: Int): List<Pair<Int, Int>> {
@@ -98,7 +108,8 @@ class StickerPipeline(
         if (opts.freezeNoise && !opts.framesFirst) {
             // Picture first: strong freezing leaves blocky patches in grainy GIFs, so the frame
             // rate drops to 15 fps before the freezing gets stronger than the gentle level.
-            for (stepMs in ladder) if (fps(stepMs) >= PICTURE_MIN_FPS) attempts.add(stepMs to listOf(FREEZE_LEVELS[0]))
+            // A clean picture at decent quality beats any freezing, so that comes first.
+            for (stepMs in ladder) if (fps(stepMs) >= PICTURE_MIN_FPS) attempts.add(stepMs to listOf(0 to Q_CLEAN, FREEZE_LEVELS[0]))
             for ((i, stepMs) in ladder.withIndex()) {
                 val f = fps(stepMs)
                 if (f > STRONG_MAX_FPS && i < ladder.size - 1) continue
@@ -111,14 +122,14 @@ class StickerPipeline(
         val pool = Executors.newFixedThreadPool(opts.threads)
         try {
             // Cartoon-like GIFs usually fit untouched at high quality: try that first.
-            val topPlan = Timeline.steady(delays, base, opts.longMode)
+            val topPlan = planFor(base)
             onProgress("${fps(base)} fps · quality $Q_MAX")
             val exact = prepare(topPlan, 0)
             val exactBytes = encodePass(exact, Q_MAX, pool)
             if (exactBytes.size <= opts.maxBytes) return result(exact, exactBytes, Q_MAX, fps(base))
 
             for ((stepMs, lv) in attempts) {
-                val plan = Timeline.steady(delays, stepMs, opts.longMode)
+                val plan = planFor(stepMs)
                 val f = fps(stepMs)
                 // The gentlest freeze level that fits at its quality floor, then the best quality there.
                 var found: Triple<Prepared, Int, ByteArray>? = null
@@ -162,6 +173,7 @@ class StickerPipeline(
         fps = fps,
         freeze = p.freeze,
         firstFrame = p.firstFrame,
+        size = opts.size,
         plan = p.plan,
     )
 
@@ -291,11 +303,14 @@ class StickerPipeline(
         const val Q_MAX = 90
         /** Without noise freezing: below this quality, frames get dropped instead. */
         const val Q_KEEP = 25
+
+        /** Picture first: without any freezing, as long as quality stays at least this high. */
+        const val Q_CLEAN = 60
         const val Q_FLOOR = 5
         /**
          * (freeze threshold, lowest acceptable quality) tried in order at each frame rate.
-         * The threshold is the mean per-channel change (0..255) a 16 x 16 block needs to count
-         * as real motion.
+         * The threshold is the mean per-channel change (0..255) a block ([blockSize]) needs to
+         * count as real motion.
          */
         val FREEZE_LEVELS = listOf(10 to 40, 14 to 34, 18 to 28)
 
@@ -304,7 +319,9 @@ class StickerPipeline(
 
         /** Picture first: the highest frame rate that may use the stronger freeze levels. */
         const val STRONG_MAX_FPS = 20
-        private const val B = 16
+
+        /** Side of the freeze blocks: 16 px on a full-size sticker, 8 px on small ones (about 3% of the side either way). */
+        fun blockSize(size: Int) = if (size >= 320) 16 else 8
 
         /**
          * Blocks of [cur] whose average change against [shown] stays at or below [threshold]
@@ -312,6 +329,7 @@ class StickerPipeline(
          * direction so moving edges don't leave seams.
          */
         fun freezeNoise(shown: IntArray, cur: IntArray, size: Int, threshold: Int) {
+            val B = blockSize(size)
             val nb = (size + B - 1) / B
             val sum = LongArray(nb * nb)
             for (y in 0 until size) {

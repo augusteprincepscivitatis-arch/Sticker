@@ -63,8 +63,8 @@ class SmokeTest {
     }
 
     /** What WhatsApp's validator checks on an animated sticker file (StickerPackValidator.java). */
-    private fun checkStickerFile(name: String, bytes: ByteArray) {
-        assertTrue("$name: ${bytes.size} bytes > 500 KB", bytes.size <= 500 * 1024)
+    private fun checkStickerFile(name: String, bytes: ByteArray, size: Int = 512, maxKb: Int = 500) {
+        assertTrue("$name: ${bytes.size} bytes > $maxKb KB", bytes.size <= maxKb * 1024)
         fun u32(o: Int) = (bytes[o].toInt() and 255) or ((bytes[o + 1].toInt() and 255) shl 8) or
             ((bytes[o + 2].toInt() and 255) shl 16) or ((bytes[o + 3].toInt() and 255) shl 24)
         fun u24(o: Int) = (bytes[o].toInt() and 255) or ((bytes[o + 1].toInt() and 255) shl 8) or ((bytes[o + 2].toInt() and 255) shl 16)
@@ -95,14 +95,14 @@ class SmokeTest {
             pos += 8 + size + (size and 1)
         }
         assertEquals("$name: chunks end exactly at the file end", bytes.size.toLong(), pos.toLong())
-        assertEquals("$name width", 512L, w.toLong())
-        assertEquals("$name height", 512L, h.toLong())
+        assertEquals("$name width", size.toLong(), w.toLong())
+        assertEquals("$name height", size.toLong(), h.toLong())
         assertTrue("$name: $frames frames (needs > 1)", frames > 1)
         assertTrue("$name: $total ms total (> 10 s)", total <= 10_000)
         val out = File(app.cacheDir, "check_$name.webp").apply { writeBytes(bytes) }
         val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(out))
         assertTrue("$name decoded as ${d.javaClass.simpleName}", d is AnimatedImageDrawable)
-        assertEquals("$name decoded width", 512L, d.intrinsicWidth.toLong())
+        assertEquals("$name decoded width", size.toLong(), d.intrinsicWidth.toLong())
     }
 
     @Test
@@ -227,8 +227,75 @@ class SmokeTest {
         if (failed) fail(report.joinToString("\n"))
     }
 
+    private fun officialSettings() = StickerSettings(app).apply {
+        stickerSize = StickerSettings.OFFICIAL_SIZE
+        stickerMaxKb = StickerSettings.OFFICIAL_KB
+        stickerFps = 25
+    }
+
+    @Test
+    fun smallStickerFromPreviewAndSendFile() {
+        officialSettings()
+        // the encoder alone at the smallest size and the largest file size
+        val src = GifDecoder(gif("opaque.gif").readBytes())
+        val small = StickerPipeline(
+            src, AndroidRenderer(Framing.fill(src.width, src.height, 0, true), 150),
+            PipelineOptions(size = 150, maxBytes = 1024 * 1024, fps = 30),
+        ).run()
+        assertEquals("result size", 150L, small.size.toLong())
+        checkStickerFile("opaque.gif at 150 px", small.webp, 150, 1024)
+        val corner = BitmapFactory.decodeByteArray(small.webp, 0, small.webp.size)
+        assertEquals("rounded corner at 150 px", 0L, Color.alpha(corner.getPixel(1, 1)).toLong())
+
+        // the file handed to WhatsApp reads back unchanged through the share provider
+        val uri = ShareProvider.shareLoose(app, small.webp, "opaque test")
+        assertEquals("share type", "image/webp", app.contentResolver.getType(uri))
+        val back = app.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+        assertTrue("shared bytes differ", back.contentEquals(small.webp))
+        val intent = WhatsApp.shareIntent(app, uri)
+        assertNotNull("share intent", intent.action)
+
+        // the preview's sliders: make it at 150 px / 1024 KB / 30 fps, then make it again
+        val latch = CountDownLatch(1)
+        instr.runOnMainSync { Session.import(app, listOf(Uri.fromFile(gif("transparent.gif")))) { _, _ -> latch.countDown() } }
+        assertTrue("import", latch.await(30, TimeUnit.SECONDS))
+        val scenario = ActivityScenario.launch(EditorActivity::class.java)
+        var editor: EditorActivity? = null
+        scenario.onActivity { editor = it }
+        val e = editor!!
+        waitFor(30_000, "GIF in the editor") { onMain { e.loaded && e.createButton.isEnabled } }
+        val monitor = instr.addMonitor(PreviewActivity::class.java.name, null, false)
+        instr.runOnMainSync { e.createButton.performClick() }
+        val p = monitor.waitForActivityWithTimeout(30_000) as PreviewActivity?
+        instr.removeMonitor(monitor)
+        assertNotNull("preview didn't open", p)
+        waitFor(180_000, "first sticker") { p!!.stickerReady }
+        assertEquals("first sticker at the official size", 512L, p!!.sticker!!.size.toLong())
+        val remakeEnabled = onMain {
+            p.sizeBar.progress = 0
+            p.kbBar.progress = p.kbBar.max
+            p.fpsBar.progress = p.fpsBar.max
+            p.remakeButton.isEnabled
+        }
+        assertTrue("Make again enabled after moving the sliders", remakeEnabled)
+        instr.runOnMainSync { p.remakeButton.performClick() }
+        waitFor(180_000, "sticker made again") { p.stickerReady && p.sticker?.size == 150 }
+        checkStickerFile("preview at 150 px", p.sticker!!.webp, 150, 1024)
+        assertEquals("slider value saved", 150L, StickerSettings(app).stickerSize.toLong())
+        assertTrue("Send enabled", onMain { p.sendButton.isEnabled })
+        instr.runOnMainSync { p.discardButton.performClick() }
+        waitFor(15_000, "editor to close") { onMain { e.isFinishing || e.isDestroyed } }
+        try {
+            scenario.close()
+        } catch (_: NullPointerException) {
+            // the editor closed itself; androidx.test can't tidy up a finished activity
+        }
+        officialSettings()
+    }
+
     @Test
     fun makePackAndReadItLikeWhatsApp() {
+        officialSettings()
         PackStore.init(app)
         val pack = onMain { PackStore.create("Test pack", "Tester") }
         val names = arrayOf("transparent.gif", "long.gif", "dispose_prev.gif")

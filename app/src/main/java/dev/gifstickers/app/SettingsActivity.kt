@@ -29,20 +29,17 @@ class SettingsActivity : Activity() {
 
         col.addView(label("Stickers", 20f, bold = true), matchWrap())
         col.section(
-            "Frame rate",
-            "The most frames per second a sticker gets. WhatsApp allows 500 KB per sticker: when a grainy GIF " +
-                "doesn't fit, the frame rate goes down to 15 fps before the picture gets blocky patches. " +
-                "Slower GIFs keep their own rhythm.",
+            "Size, file size and frame rate",
+            "Set in the preview, with sliders; the last values are used for the next GIF. " +
+                "Now: ${settings.stickerSize} px, up to ${settings.stickerMaxKb} KB, up to ${settings.stickerFps} fps. " +
+                "WhatsApp's rules for packs are 512 px and 500 KB. When a GIF doesn't fit, the frame rate goes " +
+                "down to 15 fps before the picture gets blocky patches. GIFs no faster than the frame rate keep their own timing.",
         )
-        col.choice(
-            listOf("25 fps" to 25, "30 fps" to 30, "20 fps" to 20, "15 fps" to 15),
-            settings.stickerFps,
-        ) { settings.stickerFps = it }
 
         col.addView(Switch(this).apply {
             text = "Frame rate first: keep the frame rate even if grainy GIFs get blocky patches"
             isChecked = settings.framesFirst
-            setPadding(0, dp(18), 0, dp(4))
+            setPadding(0, dp(8), 0, dp(4))
             setOnCheckedChangeListener { _, on -> settings.framesFirst = on }
         }, matchWrap())
 

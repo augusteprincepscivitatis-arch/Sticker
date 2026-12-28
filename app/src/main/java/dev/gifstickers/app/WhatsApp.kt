@@ -14,6 +14,25 @@ object WhatsApp {
     fun isInstalled(context: Context): Boolean =
         installed(context.packageManager, CONSUMER) || installed(context.packageManager, BUSINESS)
 
+    /**
+     * Hands one sticker file straight to WhatsApp, outside any pack, so no pack validation
+     * applies. WhatsApp itself decides whether it goes out as a sticker or as an image.
+     * Without WhatsApp: the system share sheet.
+     */
+    fun shareIntent(context: Context, uri: Uri): Intent {
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("image/webp")
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        send.clipData = android.content.ClipData.newRawUri("sticker", uri)
+        val pm = context.packageManager
+        return when {
+            installed(pm, CONSUMER) -> send.setPackage(CONSUMER)
+            installed(pm, BUSINESS) -> send.setPackage(BUSINESS)
+            else -> Intent.createChooser(send, "Share sticker")
+        }
+    }
+
     /** True when the pack is already added in every installed WhatsApp. Call off the main thread. */
     fun isAdded(context: Context, packId: String): Boolean {
         if (!isInstalled(context)) return false

@@ -103,6 +103,28 @@ object Timeline {
     }
 
     /**
+     * The source's typical frame step on the output clock: the mean delay of its moving part
+     * (holds longer than twice the median don't count), after any speed-up. A 30/40 ms GIF
+     * comes out at 35 ms, about 28 fps.
+     */
+    fun activeStepMs(delaysMs: IntArray, longMode: LongGifMode, maxTotalMs: Int = MAX_TOTAL_MS): Double {
+        val d = delaysMs.map { it.coerceAtLeast(1) }
+        val total = d.sumOf { it.toLong() }.toDouble()
+        val speed = if (total > maxTotalMs && longMode == LongGifMode.SPEED_UP) maxTotalMs / total else 1.0
+        val median = d.sorted()[d.size / 2]
+        val moving = d.filter { it <= 2 * median }
+        return moving.average() * speed
+    }
+
+    /**
+     * The source's own timing, every frame (within the 10 s limit): for GIFs that are no faster
+     * than the target rate. Resampling them onto a grid would show some frames twice as long
+     * as their neighbours (33/67 ms on a 30 fps grid for a 28 fps GIF).
+     */
+    fun source(delaysMs: IntArray, longMode: LongGifMode, maxTotalMs: Int = MAX_TOTAL_MS): List<PlannedFrame> =
+        plan(delaysMs, 100, 0, longMode, maxTotalMs)
+
+    /**
      * The source's own frame rhythm on the output clock (median delay, after any speed-up).
      * Resampling slower sources at this step keeps their frames evenly spaced; a faster grid
      * would show them alternately for 2 and 3 ticks.

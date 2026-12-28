@@ -102,7 +102,7 @@ object PackStore {
         val name = "s_${System.currentTimeMillis()}_${counter++}.webp"
         writeAtomically(file(packId, name), result.webp)
         if (pack.stickers.isEmpty() || !trayFile(packId).exists()) {
-            val first = Bitmap.createBitmap(result.firstFrame, 512, 512, Bitmap.Config.ARGB_8888)
+            val first = Bitmap.createBitmap(result.firstFrame, result.size, result.size, Bitmap.Config.ARGB_8888)
             writeTray(packId, first)
             first.recycle()
         }
