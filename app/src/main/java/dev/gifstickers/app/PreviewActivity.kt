@@ -1,10 +1,12 @@
 package dev.gifstickers.app
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
-import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.view.Menu
+import android.view.MenuItem
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
@@ -14,23 +16,23 @@ import dev.gifstickers.app.core.CancelledException
 import dev.gifstickers.app.core.Framing
 import dev.gifstickers.app.core.GifDecoder
 import dev.gifstickers.app.core.GifPipeline
-import dev.gifstickers.app.core.GifResult
-import dev.gifstickers.app.core.PipelineOptions
 import dev.gifstickers.app.core.PipelineResult
 import dev.gifstickers.app.core.StickerPipeline
+import dev.gifstickers.app.core.StickerTooBigException
 import java.io.File
 import java.util.concurrent.Executors
 
-/** Step 2: make the GIF, play it, and only save it if it looks right. */
+/**
+ * Step 2: make the sticker and play it. What plays here is the exact file WhatsApp gets:
+ * stickers from a pack aren't converted again, so this is what it will look like in chats.
+ */
 class PreviewActivity : Activity() {
 
-    internal lateinit var saveButton: Button
+    internal lateinit var addButton: Button
     internal lateinit var discardButton: Button
     internal lateinit var editButton: Button
-    internal lateinit var gifTab: Button
-    internal lateinit var webpTab: Button
-    @Volatile internal var gifReady = false
-    @Volatile internal var webpReady = false
+    @Volatile internal var stickerReady = false
+    @Volatile internal var addedTo: String? = null
 
     private lateinit var view: CropView
     private lateinit var info: TextView
@@ -40,22 +42,18 @@ class PreviewActivity : Activity() {
     private lateinit var framing: Framing
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var cancelled = false
-
-    private var gif: GifResult? = null
-    private var gifDrawable: Drawable? = null
-    private var webp: PipelineResult? = null
-    private var webpDrawable: Drawable? = null
-    private var showingWebp = false
+    private var sticker: PipelineResult? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val it = Session.current
-        val f = it?.framing
-        if (it == null || f == null) {
+        PackStore.init(this)
+        val current = Session.current
+        val f = current?.framing
+        if (current == null || f == null) {
             finish()
             return
         }
-        item = it
+        item = current
         framing = f
         title = "Preview"
 
@@ -63,30 +61,13 @@ class PreviewActivity : Activity() {
         progressRow = horizontal().apply {
             setPadding(dp(16), dp(10), dp(16), dp(4))
             addView(ProgressBar(context).apply { isIndeterminate = true }, LinearLayout.LayoutParams(dp(22), dp(22)))
-            progressText = label("Making the GIF…", 14f).apply { setPadding(dp(12), 0, 0, 0) }
+            progressText = label("Making the sticker…", 14f).apply { setPadding(dp(12), 0, 0, 0) }
             addView(progressText, weighted())
         }
         root.addView(progressRow, matchWrap())
 
-        view = CropView(this, interactive = false).apply {
-            setOnClickListener { togglePause() }
-        }
+        view = CropView(this, interactive = false).apply { setOnClickListener { togglePause() } }
         root.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-
-        val tabs = horizontal().apply { setPadding(dp(12), 0, dp(12), 0) }
-        gifTab = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
-            text = "GIF"
-            isEnabled = false
-            setOnClickListener { showGif() }
-        }
-        webpTab = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
-            text = "As WebP sticker"
-            isEnabled = false
-            setOnClickListener { showWebp() }
-        }
-        tabs.addView(gifTab, weighted())
-        tabs.addView(webpTab, weighted())
-        root.addView(tabs, matchWrap())
 
         info = label("", 14f, secondary = true).apply { setPadding(dp(16), dp(4), dp(16), dp(4)) }
         root.addView(info, matchWrap())
@@ -104,18 +85,18 @@ class PreviewActivity : Activity() {
                 finish()
             }
         }
-        saveButton = Button(this).apply {
-            text = "Save"
+        addButton = Button(this).apply {
+            text = "Add to pack"
             isEnabled = false
-            setOnClickListener { save() }
+            setOnClickListener { choosePack() }
         }
         bar.addView(editButton, weighted())
         bar.addView(discardButton, weighted())
-        bar.addView(saveButton, weighted(1.3f))
+        bar.addView(addButton, weighted(1.4f))
         root.addView(bar, matchWrap())
         setContentView(root)
 
-        makeGif()
+        makeSticker()
     }
 
     override fun onDestroy() {
@@ -125,35 +106,48 @@ class PreviewActivity : Activity() {
         worker.shutdownNow()
     }
 
-    private fun makeGif() {
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menu.add(0, 1, 0, "Save as GIF instead")
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == 1) {
+            saveGif()
+            return true
+        }
+        return super.onOptionsItemSelected(item)
+    }
+
+    private fun makeSticker() {
         val settings = StickerSettings(this)
         worker.execute {
             try {
-                val dec = GifDecoder(item.file.readBytes())
-                val r = GifPipeline(
-                    dec, AndroidRenderer(framing, settings.size), settings.gifOptions(),
-                    onProgress = { msg -> runOnUiThread { progressText.text = msg } },
+                val r = StickerPipeline(
+                    GifDecoder(item.file.readBytes()), AndroidRenderer(framing, 512), settings.pipelineOptions(),
+                    onProgress = { msg -> runOnUiThread { progressText.text = "Making the sticker: $msg" } },
                     isCancelled = { cancelled },
                 ).run()
-                val f = File(cacheDir, "preview.gif").apply { writeBytes(r.gif) }
+                val f = File(cacheDir, "preview.webp").apply { writeBytes(r.webp) }
                 val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(f))
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
-                    gif = r
-                    gifDrawable = d
+                    sticker = r
+                    view.drawable = d
                     progressRow.visibleIf(false)
-                    saveButton.isEnabled = true
+                    info.text = "Sticker · ${r.fps} fps · ${r.frames} frames · ${formatSeconds(r.durationMs)} · " +
+                        "${formatSize(r.webp.size)} · quality ${r.quality}\nTap the picture to pause."
+                    addButton.isEnabled = true
                     discardButton.isEnabled = true
-                    gifTab.isEnabled = true
-                    webpTab.isEnabled = true
-                    showGif()
-                    gifReady = true
+                    stickerReady = true
                 }
             } catch (_: CancelledException) {
+            } catch (e: StickerTooBigException) {
+                failed(e.message ?: "Too big for a sticker")
             } catch (e: OutOfMemoryError) {
-                failed("Not enough memory for this GIF. Try a smaller output size in Settings.")
+                failed("Not enough memory for this GIF.")
             } catch (e: Exception) {
-                failed("Couldn't make the GIF: ${e.message ?: e.javaClass.simpleName}")
+                failed("Couldn't make the sticker: ${e.message ?: e.javaClass.simpleName}")
             }
         }
     }
@@ -162,60 +156,7 @@ class PreviewActivity : Activity() {
         if (isDestroyed) return@runOnUiThread
         progressRow.visibleIf(false)
         info.text = message
-    }
-
-    private fun showGif() {
-        val r = gif ?: return
-        showingWebp = false
-        highlight(mapOf(0 to gifTab, 1 to webpTab), 0)
-        view.drawable = gifDrawable
-        info.text = "GIF · ${r.size}×${r.size} · ${r.frames} frames · ${formatSeconds(r.durationMs)} · " +
-            "${formatSize(r.gif.size)} · ${r.colors} colours\nTap the picture to pause."
-    }
-
-    /** What a sticker maker will roughly turn this GIF into: WhatsApp's 512×512 animated WebP. */
-    private fun showWebp() {
-        val r = gif ?: return
-        showingWebp = true
-        highlight(mapOf(0 to gifTab, 1 to webpTab), 1)
-        val ready = webpDrawable
-        if (ready != null) {
-            view.drawable = ready
-            webpInfo()
-            return
-        }
-        progressRow.visibleIf(true)
-        progressText.text = "Making the WebP version…"
-        worker.execute {
-            try {
-                val w = StickerPipeline(
-                    GifDecoder(r.gif), AndroidRenderer(Framing.stretch(), 512), PipelineOptions(),
-                    isCancelled = { cancelled },
-                ).run()
-                val f = File(cacheDir, "preview.webp").apply { writeBytes(w.webp) }
-                val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(f))
-                runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
-                    webp = w
-                    webpDrawable = d
-                    progressRow.visibleIf(false)
-                    if (showingWebp) {
-                        view.drawable = d
-                        webpInfo()
-                    }
-                    webpReady = true
-                }
-            } catch (_: CancelledException) {
-            } catch (e: Exception) {
-                failed("Couldn't make the WebP preview: ${e.message ?: e.javaClass.simpleName}")
-            }
-        }
-    }
-
-    private fun webpInfo() {
-        val w = webp ?: return
-        info.text = "As a WhatsApp sticker: animated WebP · 512×512 · ${w.frames} frames · " +
-            "${formatSize(w.webp.size)}\nRoughly what a sticker maker makes of the GIF. Only the GIF gets saved."
+        discardButton.isEnabled = true
     }
 
     private fun togglePause() {
@@ -223,15 +164,82 @@ class PreviewActivity : Activity() {
         if (d.isRunning) d.stop() else d.start()
     }
 
-    private fun save() {
-        val r = gif ?: return
-        saveButton.isEnabled = false
+    /** The pack the editor was opened for, else ask (last-used pack first). */
+    private fun choosePack() {
+        val settings = StickerSettings(this)
+        val target = Session.targetPack?.let { PackStore.get(it) }
+        if (target != null && target.stickers.size < PackStore.MAX_STICKERS) {
+            addTo(target.id)
+            return
+        }
+        val packs = PackStore.all().filter { it.stickers.size < PackStore.MAX_STICKERS }
+            .sortedByDescending { it.id == settings.lastPack }
+        val names = packs.map { "${it.name}  (${it.stickers.size})" }.toMutableList()
+        val canCreate = PackStore.all().size < PackStore.MAX_PACKS
+        if (canCreate) names.add("+ New pack")
+        if (names.isEmpty()) {
+            toast("All packs are full")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Add to which pack?")
+            .setItems(names.toTypedArray()) { _, which ->
+                if (which < packs.size) {
+                    addTo(packs[which].id)
+                } else {
+                    prompt("New pack", "My stickers", "Pack name") { name ->
+                        addTo(PackStore.create(name, settings.publisher).id)
+                    }
+                }
+            }
+            .show()
+    }
+
+    internal fun addTo(packId: String) {
+        val r = sticker ?: return
+        val settings = StickerSettings(this)
+        addButton.isEnabled = false
         worker.execute {
-            val saved = ResultStore.add(r, item.name)
-            runOnUiThread {
-                toast(if (saved.savedUri != null) "Saved to ${ResultStore.FOLDER}" else "Saved in the app (couldn't write to ${ResultStore.FOLDER})")
-                setResult(RESULT_OK)
-                finish()
+            try {
+                PackStore.addSticker(packId, r, settings.defaultEmoji, item.name)
+                settings.lastPack = packId
+                Session.targetPack = packId // the rest of this batch goes there too
+                runOnUiThread {
+                    addedTo = packId
+                    toast("Added to “${PackStore.get(packId)?.name}”")
+                    setResult(RESULT_OK)
+                    finish()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    addButton.isEnabled = true
+                    toast("Couldn't add it: ${e.message}")
+                }
+            }
+        }
+    }
+
+    private fun saveGif() {
+        val settings = StickerSettings(this)
+        progressRow.visibleIf(true)
+        progressText.text = "Making the GIF…"
+        worker.execute {
+            try {
+                val g = GifPipeline(
+                    GifDecoder(item.file.readBytes()), AndroidRenderer(framing, settings.size), settings.gifOptions(),
+                    isCancelled = { cancelled },
+                ).run()
+                GifExport.save(this, g.gif, item.name)
+                runOnUiThread {
+                    progressRow.visibleIf(false)
+                    toast("GIF saved to ${GifExport.FOLDER} (${formatSize(g.gif.size)}, ${g.frames} frames)")
+                }
+            } catch (_: CancelledException) {
+            } catch (e: Exception) {
+                runOnUiThread {
+                    progressRow.visibleIf(false)
+                    toast("Couldn't save the GIF: ${e.message ?: e.javaClass.simpleName}")
+                }
             }
         }
     }

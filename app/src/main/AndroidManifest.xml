@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Lets the app see WhatsApp / WhatsApp Business to hand over packs and check whether one is added. -->
+    <queries>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:largeHeap="true"
@@ -18,6 +24,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".PackActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
 
         <!-- configChanges: rotating keeps the editor and the running conversion alive -->
         <activity
@@ -53,7 +64,15 @@
             </intent-filter>
         </activity>
 
-        <!-- Temporary read access for "Share" on a single GIF. -->
+        <!-- WhatsApp reads packs from here. The authority must start with the package name. -->
+        <provider
+            android:name=".StickerContentProvider"
+            android:authorities="${applicationId}.stickercontentprovider"
+            android:enabled="true"
+            android:exported="true"
+            android:readPermission="com.whatsapp.sticker.READ" />
+
+        <!-- Temporary read access for "Share" on a single sticker. -->
         <provider
             android:name=".ShareProvider"
             android:authorities="${applicationId}.share"

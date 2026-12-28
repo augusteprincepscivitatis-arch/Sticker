@@ -17,10 +17,11 @@ interface ImageOps {
 
 class PipelineOptions(
     val maxBytes: Int = 500 * 1024,
-    val maxFps: Int = 25,
-    /** 0 = no fixed cap; frames are only dropped when the size budget demands it. */
-    val maxFrames: Int = 0,
+    /** Target frame rate. Only lowered when nothing else gets the sticker under [maxBytes]. */
+    val fps: Int = 25,
     val longMode: LongGifMode = LongGifMode.SPEED_UP,
+    /** Freeze picture areas that only shimmer (GIF dither, camera noise) so real motion gets the bytes. */
+    val freezeNoise: Boolean = true,
     val size: Int = 512,
     val threads: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 4),
     /** Rendered frame crops are kept in memory up to this many pixels; beyond that each pass re-decodes. */
@@ -32,6 +33,10 @@ class PipelineResult(
     val frames: Int,
     val durationMs: Int,
     val quality: Int,
+    /** Frame rate the sticker was made at. */
+    val fps: Int,
+    /** Block threshold used for noise freezing (0 = none). */
+    val freeze: Int,
     /** The first frame, size x size ARGB, used for thumbnails and the tray icon. */
     val firstFrame: IntArray,
     /** The frame plan that produced this result (before identical frames were merged). */
@@ -43,14 +48,15 @@ class CancelledException : Exception("Cancelled")
 class StickerTooBigException(message: String) : Exception(message)
 
 /**
- * GIF in, WhatsApp-ready animated WebP out.
+ * GIF in, WhatsApp sticker out: 512 x 512 animated WebP, at most 10 s, at most 500 KB.
  *
- * 1. [Timeline] picks frames (10 s limit, fps cap, optional frame cap).
- * 2. Each kept frame is rendered at 512 x 512 and compared with the previous one; only the
- *    changed rectangle is stored (identical frames are merged into their predecessor). That is
- *    the same trick gif2webp uses and it is where most of the size savings come from.
- * 3. Binary search over WebP quality for the best quality that fits [PipelineOptions.maxBytes].
- *    If even low quality is too big, frames are dropped and the search runs again.
+ * What makes it smooth, learned from measuring real stickers:
+ * 1. Steady timing: frames are resampled to a constant rate ([Timeline.steady]).
+ * 2. The frame rate is the last thing to give up. Detail goes first: quality drops, and
+ *    picture areas that only shimmer are frozen in 16 x 16 blocks, so the bytes go to the
+ *    parts that really move.
+ * 3. Each frame stores only the rectangle that changed; when it can, it is alpha-blended
+ *    over the previous frame with unchanged pixels transparent, which costs almost nothing.
  */
 class StickerPipeline(
     private val gif: GifDecoder,
@@ -59,45 +65,58 @@ class StickerPipeline(
     private val onProgress: (String) -> Unit = {},
     private val isCancelled: () -> Boolean = { false },
 ) {
-    private class Crop(val x: Int, val y: Int, val w: Int, val h: Int, var durationMs: Int, var pixels: IntArray?)
+    private class Crop(
+        val x: Int, val y: Int, val w: Int, val h: Int, var durationMs: Int, var pixels: IntArray?, val blend: Boolean,
+    )
 
-    private class Prepared(val plan: List<PlannedFrame>, val crops: List<Crop>, val cached: Boolean, val firstFrame: IntArray)
+    private class Prepared(
+        val plan: List<PlannedFrame>, val crops: List<Crop>, val cached: Boolean, val firstFrame: IntArray, val freeze: Int,
+    )
 
     fun run(): PipelineResult {
         val delays = IntArray(gif.frames.size) { gif.frames[it].delayMs }
-        var frameCap = opts.maxFrames
+        // Frame steps to try, finest first: the target rate, or the source's own rhythm if
+        // that's slower; then fallbacks, only used when nothing else fits.
+        val base = maxOf(1000.0 / opts.fps, Timeline.sourceStepMs(delays, opts.longMode))
+        val ladder = listOf(base) + listOf(20, 15, 12, 10, 8, 6).map { 1000.0 / it }.filter { it > base * 1.05 }
         val pool = Executors.newFixedThreadPool(opts.threads)
         try {
-            while (true) {
-                val plan = Timeline.plan(delays, opts.maxFps, frameCap, opts.longMode)
-                val prepared = prepare(plan)
-                val n = prepared.crops.size
+            for ((step, stepMs) in ladder.withIndex()) {
+                val plan = Timeline.steady(delays, stepMs, opts.longMode)
+                val fps = Math.round(1000.0 / stepMs).toInt()
+                val lastStep = step == ladder.size - 1
 
-                onProgress("$n frames · quality $Q_MAX")
-                val best = encodePass(prepared, Q_MAX, pool)
-                if (best.size <= opts.maxBytes) return result(prepared, best, Q_MAX)
-
-                val minQ = if (plan.size > 12) Q_MIN else Q_FLOOR
-                onProgress("$n frames · quality $minQ")
-                val low = encodePass(prepared, minQ, pool)
-                if (low.size > opts.maxBytes) {
-                    if (plan.size <= 2) {
-                        throw StickerTooBigException("Can't get this GIF under ${opts.maxBytes / 1024} KB")
-                    }
-                    // Not even low quality fits: drop frames in proportion to the overshoot.
-                    val ratio = opts.maxBytes.toDouble() / low.size
-                    frameCap = (plan.size * ratio * 0.9).toInt().coerceIn(2, plan.size - 1)
-                    onProgress("Too big, trying $frameCap frames")
-                    continue
+                // Cartoon-like GIFs usually fit untouched at high quality: try that first.
+                if (step == 0) {
+                    onProgress("$fps fps · quality $Q_MAX")
+                    val exact = prepare(plan, 0)
+                    val b = encodePass(exact, Q_MAX, pool)
+                    if (b.size <= opts.maxBytes) return result(exact, b, Q_MAX, fps)
                 }
 
-                var lo = minQ
+                // Give up detail before frames: stronger noise freezing, then lower quality.
+                // Find the gentlest freeze level that fits at its quality floor, then search
+                // for the best quality at that level.
+                val levels = if (!opts.freezeNoise) listOf(0 to (if (lastStep) Q_FLOOR else Q_KEEP))
+                else FREEZE_LEVELS.mapIndexed { j, lv -> if (lastStep && j == FREEZE_LEVELS.size - 1) lv.first to Q_FLOOR else lv }
+                var found: Triple<Prepared, Int, ByteArray>? = null
+                for ((freeze, floor) in levels) {
+                    val p = prepare(plan, freeze)
+                    onProgress("$fps fps · smoothing ${freeze} · quality $floor")
+                    val b = encodePass(p, floor, pool)
+                    if (b.size <= opts.maxBytes) {
+                        found = Triple(p, floor, b)
+                        break
+                    }
+                }
+                val (p, floor, low) = found ?: continue // nothing fits at this rate: fewer frames per second
+                var lo = floor
                 var loBytes = low
-                var hi = Q_MAX
+                var hi = Q_MAX + 1
                 while (hi - lo > 4) {
                     val mid = (lo + hi) / 2
-                    onProgress("$n frames · quality $mid")
-                    val b = encodePass(prepared, mid, pool)
+                    onProgress("$fps fps · quality $mid")
+                    val b = encodePass(p, mid, pool)
                     if (b.size <= opts.maxBytes) {
                         lo = mid
                         loBytes = b
@@ -105,27 +124,30 @@ class StickerPipeline(
                         hi = mid
                     }
                 }
-                return result(prepared, loBytes, lo)
+                return result(p, loBytes, lo, fps)
             }
+            throw StickerTooBigException("Can't get this GIF under ${opts.maxBytes / 1024} KB")
         } finally {
             pool.shutdownNow()
         }
     }
 
-    private fun result(p: Prepared, bytes: ByteArray, quality: Int) = PipelineResult(
+    private fun result(p: Prepared, bytes: ByteArray, quality: Int, fps: Int) = PipelineResult(
         webp = bytes,
         frames = p.crops.size,
         durationMs = p.crops.sumOf { it.durationMs },
         quality = quality,
+        fps = fps,
+        freeze = p.freeze,
         firstFrame = p.firstFrame,
         plan = p.plan,
     )
 
-    private fun prepare(plan: List<PlannedFrame>): Prepared {
+    private fun prepare(plan: List<PlannedFrame>, freeze: Int): Prepared {
         val crops = ArrayList<Crop>()
         var pixels = 0L
         var keep = true
-        val first = walk(plan) { c ->
+        val first = walk(plan, freeze) { c ->
             crops.add(c)
             pixels += c.w.toLong() * c.h
             if (keep && pixels > opts.cacheBudgetPixels) {
@@ -134,7 +156,7 @@ class StickerPipeline(
             }
             if (!keep) c.pixels = null
         }
-        return Prepared(plan, crops, keep, first)
+        return Prepared(plan, crops, keep, first, freeze)
     }
 
     private fun encodePass(p: Prepared, quality: Int, pool: ExecutorService): ByteArray {
@@ -161,7 +183,7 @@ class StickerPipeline(
             }
         } else {
             val fresh = ArrayList<Crop>()
-            walk(p.plan) { c ->
+            walk(p.plan, p.freeze) { c ->
                 fresh.add(c)
                 submit(c)
                 c.pixels = null // the encode task holds its own reference
@@ -172,7 +194,7 @@ class StickerPipeline(
         val frames = ArrayList<WebpMuxer.Frame>(crops.size)
         for ((i, c) in crops.withIndex()) {
             checkCancelled()
-            frames.add(WebpMuxer.Frame(c.x, c.y, c.w, c.h, c.durationMs, futures[i].get()))
+            frames.add(WebpMuxer.Frame(c.x, c.y, c.w, c.h, c.durationMs, futures[i].get(), c.blend))
         }
         return WebpMuxer.mux(opts.size, opts.size, frames)
     }
@@ -181,9 +203,9 @@ class StickerPipeline(
      * Decodes the GIF and emits one crop per visible change. Deterministic, so repeated
      * walks over the same plan produce the same crops. Returns the first rendered frame.
      */
-    private fun walk(plan: List<PlannedFrame>, emit: (Crop) -> Unit): IntArray {
+    private fun walk(plan: List<PlannedFrame>, freeze: Int, emit: (Crop) -> Unit): IntArray {
         val size = opts.size
-        var prev = IntArray(size * size)
+        var shown = IntArray(size * size) // what the viewer sees after the previous frame
         var cur = IntArray(size * size)
         var first: IntArray? = null
         var last: Crop? = null
@@ -195,23 +217,34 @@ class StickerPipeline(
             if (i < pf.sourceIndex) return@decode true
             planIdx++
             ops.render(canvas, gif.width, gif.height, cur)
-            val r = if (first == null) null else diffRect(prev, cur, size, size)
+            for (k in cur.indices) if ((cur[k] ushr 24) == 0) cur[k] = 0 // one kind of "transparent"
             if (first == null) {
                 first = cur.copyOf()
-                val c = Crop(0, 0, size, size, pf.durationMs, cur.copyOf())
+                val c = Crop(0, 0, size, size, pf.durationMs, cur.copyOf(), false)
                 emit(c)
                 emitted++
                 last = c
-            } else if (r == null) {
-                last!!.durationMs += pf.durationMs
             } else {
-                val c = Crop(r[0], r[1], r[2], r[3], pf.durationMs, crop(cur, size, r))
-                emit(c)
-                emitted++
-                last = c
+                if (freeze > 0) freezeNoise(shown, cur, size, freeze)
+                val r = diffRect(shown, cur, size, size)
+                if (r == null) {
+                    last!!.durationMs += pf.durationMs
+                } else {
+                    val blend = canBlend(shown, cur, size, r)
+                    val px = crop(cur, size, r)
+                    if (blend) {
+                        // unchanged pixels become transparent and let the previous frame show through
+                        val old = crop(shown, size, r)
+                        for (k in px.indices) if (px[k] == old[k]) px[k] = 0
+                    }
+                    val c = Crop(r[0], r[1], r[2], r[3], pf.durationMs, px, blend)
+                    emit(c)
+                    emitted++
+                    last = c
+                }
             }
-            val t = prev
-            prev = cur
+            val t = shown
+            shown = cur
             cur = t
             planIdx < plan.size
         }
@@ -223,7 +256,7 @@ class StickerPipeline(
         if (emitted == 1 && only != null) {
             val total = maxOf(only.durationMs, 2 * Timeline.MIN_FRAME_MS)
             only.durationMs = total / 2
-            emit(Crop(0, 0, 2, 2, total - total / 2, crop(firstFrame, size, intArrayOf(0, 0, 2, 2))))
+            emit(Crop(0, 0, 2, 2, total - total / 2, crop(firstFrame, size, intArrayOf(0, 0, 2, 2)), false))
         }
         return firstFrame
     }
@@ -234,8 +267,80 @@ class StickerPipeline(
 
     companion object {
         const val Q_MAX = 90
-        const val Q_MIN = 30
+        /** Without noise freezing: below this quality, frames get dropped instead. */
+        const val Q_KEEP = 25
         const val Q_FLOOR = 5
+        /**
+         * (freeze threshold, lowest acceptable quality) tried in order at each frame rate.
+         * The threshold is the mean per-channel change (0..255) a 16 x 16 block needs to count
+         * as real motion.
+         */
+        val FREEZE_LEVELS = listOf(10 to 40, 14 to 34, 18 to 28)
+        private const val B = 16
+
+        /**
+         * Blocks of [cur] whose average change against [shown] stays at or below [threshold]
+         * are replaced by what's already shown. Changed blocks grow by one block in every
+         * direction so moving edges don't leave seams.
+         */
+        fun freezeNoise(shown: IntArray, cur: IntArray, size: Int, threshold: Int) {
+            val nb = (size + B - 1) / B
+            val sum = LongArray(nb * nb)
+            for (y in 0 until size) {
+                val row = y * size
+                val by = (y / B) * nb
+                for (x in 0 until size) {
+                    val a = shown[row + x]
+                    val b = cur[row + x]
+                    if (a == b) continue
+                    val d = maxOf(
+                        Math.abs((a ushr 24) - (b ushr 24)),
+                        Math.abs(((a shr 16) and 0xFF) - ((b shr 16) and 0xFF)),
+                        Math.abs(((a shr 8) and 0xFF) - ((b shr 8) and 0xFF)),
+                        Math.abs((a and 0xFF) - (b and 0xFF)),
+                    )
+                    sum[by + x / B] += d.toLong()
+                }
+            }
+            val changed = BooleanArray(nb * nb)
+            for (i in sum.indices) {
+                val bx = i % nb
+                val by = i / nb
+                val area = minOf(B, size - bx * B) * minOf(B, size - by * B)
+                changed[i] = sum[i] > threshold.toLong() * area
+            }
+            val grown = changed.copyOf()
+            for (by in 0 until nb) for (bx in 0 until nb) if (changed[by * nb + bx]) {
+                if (bx > 0) grown[by * nb + bx - 1] = true
+                if (bx < nb - 1) grown[by * nb + bx + 1] = true
+                if (by > 0) grown[(by - 1) * nb + bx] = true
+                if (by < nb - 1) grown[(by + 1) * nb + bx] = true
+            }
+            for (by in 0 until nb) for (bx in 0 until nb) {
+                if (grown[by * nb + bx]) continue
+                val x0 = bx * B
+                val w = minOf(B, size - x0)
+                for (y in by * B until minOf(size, by * B + B)) System.arraycopy(shown, y * size + x0, cur, y * size + x0, w)
+            }
+        }
+
+        /**
+         * Blending reproduces the frame exactly when every changed pixel is either fully
+         * opaque or lands on a fully transparent one.
+         */
+        fun canBlend(shown: IntArray, cur: IntArray, size: Int, r: IntArray): Boolean {
+            val (x0, y0, w, h) = r
+            for (y in y0 until y0 + h) {
+                val row = y * size
+                for (x in x0 until x0 + w) {
+                    val a = shown[row + x]
+                    val b = cur[row + x]
+                    if (a == b) continue
+                    if ((b ushr 24) != 0xFF && (a ushr 24) != 0) return false
+                }
+            }
+            return true
+        }
 
         /** Bounding box of pixels that differ, with x/y rounded down to even (WebP requirement). */
         fun diffRect(a: IntArray, b: IntArray, w: Int, h: Int): IntArray? {

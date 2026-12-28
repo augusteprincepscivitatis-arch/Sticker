@@ -41,7 +41,7 @@ class EditorActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ResultStore.init(this)
+        PackStore.init(this)
         settings = StickerSettings(this)
         if (Session.current == null) {
             finish()
@@ -101,7 +101,7 @@ class EditorActivity : Activity() {
             setOnClickListener { next() }
         }, weighted(0.6f))
         createButton = Button(this).apply {
-            text = "Create GIF"
+            text = "Make sticker"
             isEnabled = false
             setOnClickListener { create() }
         }

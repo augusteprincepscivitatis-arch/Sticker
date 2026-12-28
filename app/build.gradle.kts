@@ -13,8 +13,8 @@ android {
         applicationId = "dev.gifstickers.app"
         minSdk = 29 // Android 10: ImageDecoder, MediaStore.Downloads, DayNight theme
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 3
+        versionName = "3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

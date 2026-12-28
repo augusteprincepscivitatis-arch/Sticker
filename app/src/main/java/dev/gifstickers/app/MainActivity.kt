@@ -1,76 +1,75 @@
 package dev.gifstickers.app
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ActivityNotFoundException
-import android.content.ClipData
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
-import android.widget.GridView
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.TextView
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
-/** Home: your finished square GIFs, and the button to make more. */
+/** Home: your sticker packs, and the button to turn GIFs into stickers. */
 class MainActivity : Activity() {
 
     companion object {
         private const val REQ_PICK = 10
     }
 
-    private lateinit var limits: TextView
-    private lateinit var hint: TextView
-    private lateinit var progressRow: LinearLayout
-    private lateinit var progressText: TextView
-    private lateinit var grid: GridView
-    private val adapter = ResultAdapter()
-
+    private lateinit var list: ListView
+    private lateinit var empty: TextView
+    private lateinit var importRow: LinearLayout
+    private val adapter = PackAdapter()
+    private val added = ConcurrentHashMap<String, Boolean>()
+    private val checker = Executors.newSingleThreadExecutor()
     private val storeListener: () -> Unit = { refresh() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ResultStore.init(this)
+        PackStore.init(this)
         title = "GIF Stickers"
 
         val root = vertical()
-        limits = label("", 13f, secondary = true).apply { setPadding(dp(16), dp(10), dp(16), dp(2)) }
-        root.addView(limits, matchWrap())
-
-        progressRow = horizontal().apply {
-            setPadding(dp(16), dp(6), dp(8), dp(6))
+        importRow = horizontal().apply {
+            setPadding(dp(16), dp(10), dp(16), dp(4))
             addView(ProgressBar(context).apply { isIndeterminate = true }, LinearLayout.LayoutParams(dp(22), dp(22)))
-            progressText = label("", 14f).apply { setPadding(dp(12), 0, dp(8), 0) }
-            addView(progressText, weighted())
+            addView(label("Importing…", 14f).apply { setPadding(dp(12), 0, 0, 0) }, weighted())
         }
-        progressRow.visibleIf(false)
-        root.addView(progressRow, matchWrap())
+        importRow.visibleIf(false)
+        root.addView(importRow, matchWrap())
 
-        hint = label(
+        empty = label(
             "Tap “Add GIFs”, or share GIFs to this app from your gallery, browser or keyboard.\n\n" +
-                "For each one you choose how it becomes square, preview the result, and save it. " +
-                "Saved GIFs go to ${ResultStore.FOLDER}.",
+                "Each GIF becomes a WhatsApp sticker at full frame rate: you choose how it's squared, " +
+                "see it play, and add it to a pack. Packs go into WhatsApp as they are, without WhatsApp " +
+                "converting them again. A pack needs 3 to 30 stickers.",
             15f, secondary = true,
         ).apply { setPadding(dp(24), dp(24), dp(24), dp(24)) }
-        root.addView(hint, matchWrap())
+        root.addView(empty, matchWrap())
 
-        grid = GridView(this).apply {
-            numColumns = 3
-            stretchMode = GridView.STRETCH_COLUMN_WIDTH
-            horizontalSpacing = dp(8)
-            verticalSpacing = dp(8)
+        list = ListView(this).apply {
+            adapter = this@MainActivity.adapter
+            divider = ColorDrawable(Color.TRANSPARENT)
+            dividerHeight = dp(8)
             setPadding(dp(12), dp(8), dp(12), dp(12))
             clipToPadding = false
-            adapter = this@MainActivity.adapter
-            setOnItemClickListener { _, _, pos, _ -> resultMenu(this@MainActivity.adapter.results[pos]) }
+            setOnItemClickListener { _, _, pos, _ -> openPack(this@MainActivity.adapter.packs[pos].id) }
         }
-        root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val bar = horizontal().apply { setPadding(dp(12), dp(6), dp(12), dp(10)) }
         bar.addView(Button(this).apply {
@@ -83,37 +82,43 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        ResultStore.addListener(storeListener)
+        PackStore.addListener(storeListener)
         refresh()
     }
 
     override fun onPause() {
         super.onPause()
-        ResultStore.removeListener(storeListener)
+        PackStore.removeListener(storeListener)
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 1, 0, "Settings").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+        menu.add(0, 1, 0, "New pack").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+        menu.add(0, 2, 1, "Settings").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         return true
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId == 1) {
-            startActivity(Intent(this, SettingsActivity::class.java))
-            return true
+        when (item.itemId) {
+            1 -> newPack()
+            2 -> startActivity(Intent(this, SettingsActivity::class.java))
+            else -> return super.onOptionsItemSelected(item)
         }
-        return super.onOptionsItemSelected(item)
+        return true
     }
 
-    private fun refresh() {
-        limits.text = StickerSettings(this).summary()
-        val results = ResultStore.all()
-        adapter.results = results
-        adapter.notifyDataSetChanged()
-        hint.visibleIf(results.isEmpty())
-        grid.visibleIf(results.isNotEmpty())
+    private fun newPack() {
+        if (PackStore.all().size >= PackStore.MAX_PACKS) {
+            toast("WhatsApp allows ${PackStore.MAX_PACKS} packs per app. Delete one first.")
+            return
+        }
+        prompt("New pack", "My stickers", "Pack name") { name ->
+            openPack(PackStore.create(name, StickerSettings(this).publisher).id)
+        }
     }
 
+    private fun openPack(id: String) {
+        startActivity(Intent(this, PackActivity::class.java).putExtra(PackActivity.EXTRA_PACK, id))
+    }
 
     private fun pickGifs() {
         val intent = Intent(Intent.ACTION_GET_CONTENT)
@@ -137,54 +142,66 @@ class MainActivity : Activity() {
         } else {
             data.data?.let { uris.add(it) }
         }
-        progressText.text = "Importing…"
-        progressRow.visibleIf(true)
+        importRow.visibleIf(true)
         Session.import(this, uris) { count, errors ->
-            progressRow.visibleIf(false)
+            importRow.visibleIf(false)
             if (errors.isNotEmpty()) toast(errors.joinToString("\n"))
             if (count > 0) startActivity(Intent(this, EditorActivity::class.java))
         }
     }
 
-    private fun resultMenu(r: StickerResult) {
-        AlertDialog.Builder(this)
-            .setTitle("${formatSize(r.bytes)} · ${r.frames} frames · ${formatSeconds(r.durationMs)}")
-            .setItems(arrayOf("Share", "Delete")) { _, which ->
-                when (which) {
-                    0 -> share(r)
-                    1 -> AlertDialog.Builder(this)
-                        .setMessage("Delete this GIF? This also removes it from ${ResultStore.FOLDER}.")
-                        .setPositiveButton("Delete") { _, _ -> ResultStore.delete(r.file) }
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .show()
-                }
-            }
-            .show()
+    private fun refresh() {
+        val packs = PackStore.all()
+        adapter.packs = packs
+        adapter.notifyDataSetChanged()
+        empty.visibleIf(packs.isEmpty())
+        list.visibleIf(packs.isNotEmpty())
+        checker.execute {
+            for (p in packs) added[p.id] = WhatsApp.isAdded(this, p.id)
+            runOnUiThread { adapter.notifyDataSetChanged() }
+        }
     }
 
-    private fun share(r: StickerResult) {
-        val uri = ShareProvider.uriFor(this, r.file)
-        val send = Intent(Intent.ACTION_SEND)
-            .setType("image/gif")
-            .putExtra(Intent.EXTRA_STREAM, uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        send.clipData = ClipData.newRawUri("sticker", uri)
-        startActivity(Intent.createChooser(send, "Share GIF"))
+    private class Row(context: android.content.Context) : LinearLayout(context) {
+        val icon = ImageView(context)
+        val name = context.label("", 17f, bold = true)
+        val info = context.label("", 14f, secondary = true)
+
+        init {
+            orientation = HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(context.dp(12), context.dp(12), context.dp(12), context.dp(12))
+            background = context.roundedBackground(0x0D)
+            layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            icon.background = context.roundedBackground(0x14, 10)
+            addView(icon, LayoutParams(context.dp(56), context.dp(56)))
+            val texts = context.vertical().apply { setPadding(context.dp(14), 0, 0, 0) }
+            texts.addView(name)
+            texts.addView(info)
+            addView(texts, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
     }
 
-    private inner class ResultAdapter : BaseAdapter() {
-        var results: List<StickerResult> = emptyList()
+    private inner class PackAdapter : BaseAdapter() {
+        var packs: List<Pack> = emptyList()
 
-        override fun getCount() = results.size
-        override fun getItem(position: Int) = results[position]
+        override fun getCount() = packs.size
+        override fun getItem(position: Int) = packs[position]
         override fun getItemId(position: Int) = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val r = results[position]
-            val cell = (convertView as? ResultCell) ?: ResultCell(this@MainActivity)
-            Previews.load(cell.image, ResultStore.file(r.file), dp(140))
-            cell.caption.text = "${formatSize(r.bytes)} · ${r.frames}f"
-            return cell
+            val p = packs[position]
+            val row = (convertView as? Row) ?: Row(this@MainActivity)
+            val tray = PackStore.trayFile(p.id)
+            row.icon.setImageBitmap(if (tray.exists()) BitmapFactory.decodeFile(tray.absolutePath) else null)
+            row.name.text = p.name
+            val n = p.stickers.size
+            row.info.text = when {
+                added[p.id] == true -> "$n stickers · in WhatsApp ✓"
+                n < PackStore.MIN_STICKERS -> "$n of ${PackStore.MIN_STICKERS} stickers needed"
+                else -> "$n stickers · ready to add"
+            }
+            return row
         }
     }
 }

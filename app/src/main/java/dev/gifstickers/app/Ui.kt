@@ -1,5 +1,7 @@
 package dev.gifstickers.app
 
+import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
@@ -11,13 +13,16 @@ import android.graphics.Typeface
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.icu.text.BreakIterator
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -76,6 +81,45 @@ fun formatSize(bytes: Int): String = when {
 }
 
 fun formatSeconds(ms: Int): String = String.format(Locale.US, "%.1f s", ms / 1000.0)
+
+/** Text input dialog. */
+fun Activity.prompt(title: String, initial: String, hint: String = "", onOk: (String) -> Unit) {
+    val input = EditText(this).apply {
+        setText(initial)
+        this.hint = hint
+        setSingleLine()
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        setSelection(text.length)
+    }
+    val box = FrameLayout(this).apply {
+        setPadding(dp(20), dp(8), dp(20), 0)
+        addView(input)
+    }
+    AlertDialog.Builder(this)
+        .setTitle(title)
+        .setView(box)
+        .setPositiveButton(android.R.string.ok) { _, _ -> onOk(input.text.toString()) }
+        .setNegativeButton(android.R.string.cancel, null)
+        .show()
+}
+
+object Emoji {
+    /** Splits text into up to 3 emoji (grapheme clusters), ignoring spaces and commas. */
+    fun split(text: String): List<String> {
+        val out = ArrayList<String>()
+        val bi = BreakIterator.getCharacterInstance()
+        bi.setText(text)
+        var start = bi.first()
+        var end = bi.next()
+        while (end != BreakIterator.DONE && out.size < 3) {
+            val g = text.substring(start, end)
+            if (g.isNotBlank() && g != ",") out.add(g)
+            start = end
+            end = bi.next()
+        }
+        return out
+    }
+}
 
 /** Checkerboard for showing transparency. */
 fun checkerShader(context: Context): Shader {

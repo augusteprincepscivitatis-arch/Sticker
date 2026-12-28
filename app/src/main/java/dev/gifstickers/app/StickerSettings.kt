@@ -3,6 +3,7 @@ package dev.gifstickers.app
 import android.content.Context
 import dev.gifstickers.app.core.GifOptions
 import dev.gifstickers.app.core.LongGifMode
+import dev.gifstickers.app.core.PipelineOptions
 
 /** How the editor starts out for a new GIF (the last choice is remembered). */
 enum class SquareMode { FIT, FILL, STRETCH }
@@ -10,6 +11,34 @@ enum class SquareMode { FIT, FILL, STRETCH }
 /** User settings, stored in SharedPreferences. */
 class StickerSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    // --- stickers -------------------------------------------------------------------------
+
+    /** Target frame rate of the WebP sticker. */
+    var stickerFps: Int
+        get() = prefs.getInt("stickerFps", 25)
+        set(v) = prefs.edit().putInt("stickerFps", v).apply()
+
+    var freezeNoise: Boolean
+        get() = prefs.getBoolean("freezeNoise", true)
+        set(v) = prefs.edit().putBoolean("freezeNoise", v).apply()
+
+    var publisher: String
+        get() = prefs.getString("publisher", null)?.takeIf { it.isNotBlank() } ?: "GIF Stickers"
+        set(v) = prefs.edit().putString("publisher", v.trim()).apply()
+
+    var defaultEmoji: String
+        get() = prefs.getString("emoji", null)?.takeIf { it.isNotBlank() } ?: "\uD83D\uDE00"
+        set(v) = prefs.edit().putString("emoji", v.trim()).apply()
+
+    /** The pack new stickers went into last time. */
+    var lastPack: String?
+        get() = prefs.getString("lastPack", null)
+        set(v) = prefs.edit().putString("lastPack", v).apply()
+
+    fun pipelineOptions() = PipelineOptions(fps = stickerFps, longMode = longMode, freezeNoise = freezeNoise)
+
+    // --- GIF export ---------------------------------------------------------------------
 
     /** Output side in pixels. */
     var size: Int

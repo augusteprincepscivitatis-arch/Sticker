@@ -20,25 +20,26 @@ class ShareProvider : ContentProvider() {
     companion object {
         fun authority(context: Context) = context.packageName + ".share"
 
-        fun uriFor(context: Context, fileName: String): Uri =
-            Uri.Builder().scheme("content").authority(authority(context)).appendPath(fileName).build()
+        fun uriFor(context: Context, packId: String, fileName: String): Uri =
+            Uri.Builder().scheme("content").authority(authority(context)).appendPath(packId).appendPath(fileName).build()
     }
 
     override fun onCreate(): Boolean {
-        context?.let { ResultStore.init(it) }
+        context?.let { PackStore.init(it) }
         return true
     }
 
-    private fun resultFor(uri: Uri): Pair<StickerResult, File> {
+    private fun fileFor(uri: Uri): File {
         val s = uri.pathSegments
-        if (s.size != 1) throw FileNotFoundException(uri.toString())
-        // Only files the store knows about; also rules out path tricks.
-        val r = ResultStore.all().firstOrNull { it.file == s[0] } ?: throw FileNotFoundException(uri.toString())
-        return r to ResultStore.file(r.file)
+        if (s.size != 2) throw FileNotFoundException(uri.toString())
+        // only files that belong to a pack; this also rules out path tricks
+        val pack = PackStore.get(s[0]) ?: throw FileNotFoundException(uri.toString())
+        if (pack.stickers.none { it.file == s[1] }) throw FileNotFoundException(uri.toString())
+        return PackStore.file(s[0], s[1])
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
-        ParcelFileDescriptor.open(resultFor(uri).second, ParcelFileDescriptor.MODE_READ_ONLY)
+        ParcelFileDescriptor.open(fileFor(uri), ParcelFileDescriptor.MODE_READ_ONLY)
 
     override fun query(
         uri: Uri,
@@ -47,14 +48,13 @@ class ShareProvider : ContentProvider() {
         selectionArgs: Array<out String>?,
         sortOrder: String?,
     ): Cursor {
-        val (r, f) = resultFor(uri)
-        val name = r.source.substringBeforeLast('.').ifEmpty { "sticker" } + "_square.gif"
+        val f = fileFor(uri)
         val c = MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE))
-        c.addRow(arrayOf<Any?>(name, f.length()))
+        c.addRow(arrayOf<Any?>("sticker_" + f.nameWithoutExtension.removePrefix("s_") + ".webp", f.length()))
         return c
     }
 
-    override fun getType(uri: Uri): String = "image/gif"
+    override fun getType(uri: Uri): String = "image/webp"
 
     override fun insert(uri: Uri, values: ContentValues?): Uri = throw UnsupportedOperationException()
 

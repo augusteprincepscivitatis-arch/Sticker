@@ -2,19 +2,19 @@ package dev.gifstickers.app
 
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import android.widget.GridView
+import android.widget.ListView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.gifstickers.app.core.Framing
 import dev.gifstickers.app.core.GifDecoder
-import dev.gifstickers.app.core.GifOptions
-import dev.gifstickers.app.core.GifPipeline
 import dev.gifstickers.app.core.PipelineOptions
 import dev.gifstickers.app.core.StickerPipeline
 import org.junit.Assert.assertEquals
@@ -27,7 +27,7 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** Runs on a real Android (emulator in CI): real Canvas, real decoders, real screens. */
+/** Runs on a real Android (emulator in CI): real Canvas, real WebP encoder and decoder, real screens. */
 @RunWith(AndroidJUnit4::class)
 class SmokeTest {
     private val instr = InstrumentationRegistry.getInstrumentation()
@@ -47,7 +47,6 @@ class SmokeTest {
         }
     }
 
-    /** Reads app state on the main thread, so several values are read consistently. */
     private fun <T> onMain(block: () -> T): T {
         var r: Any? = null
         instr.runOnMainSync { r = block() }
@@ -55,34 +54,57 @@ class SmokeTest {
         return r as T
     }
 
-    private fun findGrid(v: View): GridView? {
-        if (v is GridView) return v
-        if (v is ViewGroup) for (i in 0 until v.childCount) findGrid(v.getChildAt(i))?.let { return it }
+    private fun <T : View> find(v: View, cls: Class<T>): T? {
+        if (cls.isInstance(v)) return cls.cast(v)
+        if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i), cls)?.let { return it }
         return null
     }
 
-    private fun findText(v: View, text: String): View? {
-        if (v is android.widget.TextView && v.text?.toString() == text) return v
-        if (v is ViewGroup) for (i in 0 until v.childCount) findText(v.getChildAt(i), text)?.let { return it }
-        return null
-    }
-
-    private fun import(vararg names: String) {
-        val latch = CountDownLatch(1)
-        var count = 0
-        val uris = names.map { Uri.fromFile(gif(it)) }
-        instr.runOnMainSync {
-            Session.import(app, uris) { n, _ ->
-                count = n
-                latch.countDown()
+    /** What WhatsApp's validator checks on an animated sticker file (StickerPackValidator.java). */
+    private fun checkStickerFile(name: String, bytes: ByteArray) {
+        assertTrue("$name: ${bytes.size} bytes > 500 KB", bytes.size <= 500 * 1024)
+        fun u32(o: Int) = (bytes[o].toInt() and 255) or ((bytes[o + 1].toInt() and 255) shl 8) or
+            ((bytes[o + 2].toInt() and 255) shl 16) or ((bytes[o + 3].toInt() and 255) shl 24)
+        fun u24(o: Int) = (bytes[o].toInt() and 255) or ((bytes[o + 1].toInt() and 255) shl 8) or ((bytes[o + 2].toInt() and 255) shl 16)
+        fun id(o: Int) = String(bytes, o, 4, Charsets.US_ASCII)
+        assertEquals("$name RIFF", "RIFF", id(0))
+        assertEquals("$name WEBP", "WEBP", id(8))
+        assertEquals("$name RIFF size", (bytes.size - 8).toLong(), u32(4).toLong())
+        var pos = 12
+        var frames = 0
+        var total = 0
+        var w = 0
+        var h = 0
+        while (pos + 8 <= bytes.size) {
+            val size = u32(pos + 4)
+            when (id(pos)) {
+                "VP8X" -> {
+                    assertTrue("$name: animation flag", (bytes[pos + 8].toInt() and 0x02) != 0)
+                    w = u24(pos + 12) + 1
+                    h = u24(pos + 15) + 1
+                }
+                "ANMF" -> {
+                    val d = u24(pos + 8 + 12)
+                    assertTrue("$name: frame $frames lasts $d ms (< 8)", d >= 8)
+                    total += d
+                    frames++
+                }
             }
+            pos += 8 + size + (size and 1)
         }
-        assertTrue("import timed out", latch.await(30, TimeUnit.SECONDS))
-        assertEquals("imported", names.size.toLong(), count.toLong())
+        assertEquals("$name: chunks end exactly at the file end", bytes.size.toLong(), pos.toLong())
+        assertEquals("$name width", 512L, w.toLong())
+        assertEquals("$name height", 512L, h.toLong())
+        assertTrue("$name: $frames frames (needs > 1)", frames > 1)
+        assertTrue("$name: $total ms total (> 10 s)", total <= 10_000)
+        val out = File(app.cacheDir, "check_$name.webp").apply { writeBytes(bytes) }
+        val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(out))
+        assertTrue("$name decoded as ${d.javaClass.simpleName}", d is AnimatedImageDrawable)
+        assertEquals("$name decoded width", 512L, d.intrinsicWidth.toLong())
     }
 
     @Test
-    fun gifEncoderOnDevice() {
+    fun stickerEncoderOnDevice() {
         val cases: List<Pair<String, (Int, Int) -> Framing>> = listOf(
             "transparent.gif" to { w, h -> Framing.fit(w, h) },
             "opaque.gif" to { w, h -> Framing.fill(w, h, 0xFFFFFFFF.toInt(), true) },
@@ -92,87 +114,98 @@ class SmokeTest {
         )
         for ((name, framing) in cases) {
             val src = GifDecoder(gif(name).readBytes())
-            val r = GifPipeline(src, AndroidRenderer(framing(src.width, src.height), 512), GifOptions()).run()
-            val back = GifDecoder(r.gif)
-            assertEquals("$name width", 512L, back.width.toLong())
-            assertTrue("$name has ${r.frames} frames", r.frames in 1..70)
-            assertTrue("$name lasts ${r.durationMs} ms", r.durationMs <= 10_000)
-            val out = File(app.cacheDir, "$name.out.gif").apply { writeBytes(r.gif) }
-            val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(out))
-            assertEquals("$name decoded width", 512L, d.intrinsicWidth.toLong())
-            if (r.frames > 1) assertTrue("$name decoded as ${d.javaClass.simpleName}", d is AnimatedImageDrawable)
+            val r = StickerPipeline(src, AndroidRenderer(framing(src.width, src.height), 512), PipelineOptions()).run()
+            checkStickerFile(name, r.webp)
         }
-        // size limit
+        // a tighter budget forces noise freezing and lower quality, but the frame rate should hold
         val src = GifDecoder(gif("opaque.gif").readBytes())
-        val limited = GifPipeline(src, AndroidRenderer(Framing.fit(src.width, src.height), 512), GifOptions(maxBytes = 400 * 1024)).run()
-        assertTrue("size limit: ${limited.gif.size}", limited.gif.size <= 400 * 1024)
-        // the "As WebP sticker" preview path
-        val w = StickerPipeline(GifDecoder(limited.gif), AndroidRenderer(Framing.stretch(), 512), PipelineOptions()).run()
-        assertTrue("webp size", w.webp.size <= 500 * 1024)
+        val tight = StickerPipeline(src, AndroidRenderer(Framing.fit(src.width, src.height), 512), PipelineOptions(maxBytes = 250 * 1024)).run()
+        assertTrue("tight budget size ${tight.webp.size}", tight.webp.size <= 250 * 1024)
+        assertTrue("tight budget kept ${tight.fps} fps", tight.fps >= 20)
     }
 
     @Test
-    fun editPreviewSaveFlow() {
-        ResultStore.init(app)
-        val before = ResultStore.all().size
-        import("transparent.gif", "long.gif")
+    fun makePackAndReadItLikeWhatsApp() {
+        PackStore.init(app)
+        val pack = onMain { PackStore.create("Test pack", "Tester") }
+        val names = arrayOf("transparent.gif", "long.gif", "dispose_prev.gif")
+        val latch = CountDownLatch(1)
+        val uris = names.map { Uri.fromFile(gif(it)) }
+        instr.runOnMainSync { Session.import(app, uris, pack.id) { _, _ -> latch.countDown() } }
+        assertTrue("import", latch.await(30, TimeUnit.SECONDS))
 
-        val previews = instr.addMonitor(PreviewActivity::class.java.name, null, false)
         ActivityScenario.launch(EditorActivity::class.java).use { scenario ->
             var editor: EditorActivity? = null
             scenario.onActivity { editor = it }
             val e = editor!!
-            waitFor(30_000, "editor to load") { onMain { e.loaded && e.createButton.isEnabled } }
-            Thread.sleep(800) // let the animated GIF draw a few frames
-
-            // pick "Fill", nudge it like a drag, create
-            instr.runOnMainSync {
-                findText(e.window.decorView, "Fill")!!.performClick()
-                e.crop.framing = e.crop.framing.moved(0.05f, 0f)
-                e.createButton.performClick()
+            var monitor: Instrumentation.ActivityMonitor? = null
+            for (k in 1..names.size) {
+                waitFor(30_000, "GIF $k in the editor") { onMain { Session.progress.first == k && e.loaded && e.createButton.isEnabled } }
+                // a fresh monitor each time: an old one also fires when an activity resumes
+                monitor?.let { instr.removeMonitor(it) }
+                monitor = instr.addMonitor(PreviewActivity::class.java.name, null, false)
+                instr.runOnMainSync { e.createButton.performClick() }
+                val p = monitor.waitForActivityWithTimeout(30_000) as PreviewActivity?
+                assertNotNull("preview $k didn't open", p)
+                waitFor(180_000, "sticker $k") { p!!.stickerReady }
+                instr.runOnMainSync { p!!.addButton.performClick() } // target pack is set: adds directly
+                waitFor(30_000, "sticker $k in the pack") { (PackStore.get(pack.id)?.stickers?.size ?: 0) >= k }
             }
-            val p = previews.waitForActivityWithTimeout(30_000) as PreviewActivity?
-            assertNotNull("preview didn't open", p)
-            waitFor(120_000, "GIF to be made") { p!!.gifReady }
-            instr.runOnMainSync { p!!.webpTab.performClick() }
-            waitFor(120_000, "WebP preview") { p!!.webpReady }
-            instr.runOnMainSync { p!!.gifTab.performClick() }
-            Thread.sleep(500)
-            instr.runOnMainSync { p!!.saveButton.performClick() }
-            waitFor(30_000, "save") { ResultStore.all().size >= before + 1 }
+            monitor?.let { instr.removeMonitor(it) }
+            waitFor(15_000, "editor to close") { onMain { e.isFinishing || e.isDestroyed } }
+        }
 
-            // the editor moves on to the second GIF
-            waitFor(30_000, "second GIF in editor; events=${e.events}") {
-                onMain { Session.progress.first == 2 && e.loaded && e.createButton.isEnabled }
-            }
-            // a fresh monitor: the old one also fires when an activity resumes, so it can hand back the first preview
-            instr.removeMonitor(previews)
-            val previews2 = instr.addMonitor(PreviewActivity::class.java.name, null, false)
-            instr.runOnMainSync { e.createButton.performClick() }
-            val p2 = previews2.waitForActivityWithTimeout(30_000) as PreviewActivity?
-            instr.removeMonitor(previews2)
-            assertNotNull("second preview didn't open", p2)
-            assertTrue("got the first preview again", p2 !== p)
-            waitFor(120_000, "second GIF") { p2!!.gifReady }
-            instr.runOnMainSync { p2!!.discardButton.performClick() }
-            val end = System.currentTimeMillis() + 15_000
-            while (!onMain { e.isFinishing || e.isDestroyed }) {
-                if (System.currentTimeMillis() > end) {
-                    fail("editor didn't close after the last GIF. events=${e.events} progress=${Session.progress} " +
-                        "current=${Session.current?.name} p2.finishing=${p2!!.isFinishing} p2.destroyed=${p2.isDestroyed}")
-                }
-                Thread.sleep(200)
+        // --- read the pack back through the provider, the way WhatsApp does ---
+        val authority = StickerContentProvider.authority(app)
+        val resolver = app.contentResolver
+        fun uri(vararg path: String) = Uri.Builder().scheme("content").authority(authority).apply { path.forEach { appendPath(it) } }.build()
+
+        resolver.query(uri("metadata", pack.id), null, null, null, null)!!.use { c ->
+            assertTrue("pack row", c.moveToFirst())
+            val idCol = c.getString(c.getColumnIndexOrThrow("sticker_pack_identifier"))
+            assertTrue("identifier '$idCol' has only allowed characters", idCol.matches(Regex("[\\w-.,'\\s]+")) && !idCol.contains(".."))
+            assertTrue("name length", c.getString(c.getColumnIndexOrThrow("sticker_pack_name")).length in 1..128)
+            assertTrue("publisher length", c.getString(c.getColumnIndexOrThrow("sticker_pack_publisher")).length in 1..128)
+            assertEquals("animated pack", 1L, c.getInt(c.getColumnIndexOrThrow("animated_sticker_pack")).toLong())
+            val tray = c.getString(c.getColumnIndexOrThrow("sticker_pack_icon"))
+            resolver.openAssetFileDescriptor(uri("stickers_asset", pack.id, tray), "r")!!.use { fd ->
+                val bytes = fd.createInputStream().readBytes()
+                assertTrue("tray ${bytes.size} bytes (max 50 KB)", bytes.size <= 50 * 1024)
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+                assertTrue("tray ${o.outWidth}x${o.outHeight}", o.outWidth in 24..512 && o.outWidth == o.outHeight)
             }
         }
-        assertEquals("saved count", (before + 1).toLong(), ResultStore.all().size.toLong())
+        var count = 0
+        resolver.query(uri("stickers", pack.id), null, null, null, null)!!.use { c ->
+            while (c.moveToNext()) {
+                count++
+                val file = c.getString(c.getColumnIndexOrThrow("sticker_file_name"))
+                val emojis = c.getString(c.getColumnIndexOrThrow("sticker_emoji")).split(",").filter { it.isNotEmpty() }
+                assertTrue("$file emojis $emojis", emojis.size in 1..3)
+                resolver.openAssetFileDescriptor(uri("stickers_asset", pack.id, file), "r")!!.use { fd ->
+                    checkStickerFile(file, fd.createInputStream().readBytes())
+                }
+            }
+        }
+        assertEquals("stickers listed", names.size.toLong(), count.toLong())
 
-        // home screen with results (the grid that crashed in v1), and a rotation-style recreate
-        ActivityScenario.launch(MainActivity::class.java).use { s ->
+        // --- the pack screen (where v1 crashed), rotated, and Add to WhatsApp without WhatsApp ---
+        val intent = Intent(app, PackActivity::class.java).putExtra(PackActivity.EXTRA_PACK, pack.id)
+        ActivityScenario.launch<PackActivity>(intent).use { s ->
             Thread.sleep(2000)
-            s.onActivity { a -> assertTrue("grid is empty", findGrid(a.window.decorView)!!.childCount > 0) }
+            s.onActivity { a -> assertTrue("pack grid empty", find(a.window.decorView, GridView::class.java)!!.childCount > 0) }
             s.recreate()
             Thread.sleep(1500)
-            s.onActivity { a -> assertTrue("grid empty after recreate", findGrid(a.window.decorView)!!.childCount > 0) }
+            s.onActivity { a ->
+                assertTrue("pack grid empty after recreate", find(a.window.decorView, GridView::class.java)!!.childCount > 0)
+                a.whatsAppButton.performClick() // no WhatsApp on the emulator: must just say so
+            }
+            Thread.sleep(500)
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { s ->
+            Thread.sleep(1500)
+            s.onActivity { a -> assertTrue("pack list empty", find(a.window.decorView, ListView::class.java)!!.childCount > 0) }
         }
         ActivityScenario.launch(SettingsActivity::class.java).use { Thread.sleep(800) }
     }

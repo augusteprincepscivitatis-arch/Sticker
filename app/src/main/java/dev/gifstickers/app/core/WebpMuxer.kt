@@ -19,6 +19,11 @@ object WebpMuxer {
         val durationMs: Int,
         /** A complete still WebP file of exactly width x height pixels. */
         val webp: ByteArray,
+        /**
+         * Alpha-blend this frame over the canvas. Lets unchanged pixels inside the rectangle be
+         * fully transparent, which costs almost nothing to store.
+         */
+        val blend: Boolean = false,
     )
 
     fun mux(canvasWidth: Int, canvasHeight: Int, frames: List<Frame>, loopCount: Int = 0): ByteArray {
@@ -53,7 +58,7 @@ object WebpMuxer {
             writeU24(out, f.width - 1)
             writeU24(out, f.height - 1)
             writeU24(out, f.durationMs)
-            out.write(0x02) // blending: do not blend, disposal: none
+            out.write(if (f.blend) 0x00 else 0x02) // bit 1 = do not blend; disposal: none
             out.write(body)
         }
 

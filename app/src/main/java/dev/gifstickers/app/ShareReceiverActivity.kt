@@ -15,7 +15,7 @@ class ShareReceiverActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ResultStore.init(this)
+        PackStore.init(this)
         val uris = sharedUris(intent)
         if (uris.isEmpty()) {
             toast("Nothing to add")

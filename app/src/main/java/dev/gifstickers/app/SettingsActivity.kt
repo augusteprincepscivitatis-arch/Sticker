@@ -6,6 +6,7 @@ import android.view.MenuItem
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -15,6 +16,8 @@ import dev.gifstickers.app.core.LongGifMode
 class SettingsActivity : Activity() {
 
     private lateinit var settings: StickerSettings
+    private lateinit var emoji: EditText
+    private lateinit var publisher: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -23,6 +26,47 @@ class SettingsActivity : Activity() {
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
         val col = vertical(dp(20))
+
+        col.addView(label("Stickers", 20f, bold = true), matchWrap())
+        col.section(
+            "Frame rate",
+            "Kept as long as WhatsApp's 500 KB allow: detail goes first (quality, then shimmer freezing), " +
+                "frames per second last. Slower GIFs keep their own rhythm.",
+        )
+        col.choice(
+            listOf("25 fps" to 25, "30 fps" to 30, "20 fps" to 20, "15 fps" to 15),
+            settings.stickerFps,
+        ) { settings.stickerFps = it }
+
+        col.addView(Switch(this).apply {
+            text = "Freeze background shimmer (dither, camera noise) so motion gets the bytes"
+            isChecked = settings.freezeNoise
+            setPadding(0, dp(18), 0, dp(4))
+            setOnCheckedChangeListener { _, on -> settings.freezeNoise = on }
+        }, matchWrap())
+
+        col.section("GIFs longer than 10 seconds", "WhatsApp stickers can't be longer than 10 seconds.")
+        col.choice(
+            listOf("Speed up to fit" to LongGifMode.SPEED_UP, "Cut at 10 seconds" to LongGifMode.CUT),
+            settings.longMode,
+        ) { settings.longMode = it }
+
+        col.section("Default emoji", "WhatsApp uses it to suggest the sticker. You can change it per sticker.")
+        emoji = EditText(this).apply {
+            setText(settings.defaultEmoji)
+            setSingleLine()
+        }
+        col.addView(emoji, matchWrap())
+
+        col.section("Publisher", "Shown under the pack name in WhatsApp, for new packs.")
+        publisher = EditText(this).apply {
+            setText(settings.publisher)
+            setSingleLine()
+        }
+        col.addView(publisher, matchWrap())
+
+        col.addView(label("Save as GIF", 20f, bold = true).apply { setPadding(0, dp(32), 0, 0) }, matchWrap())
+        col.addView(label("For “Save as GIF instead” in the preview menu.", 13f, secondary = true), matchWrap())
 
         col.section("Size", "Width and height of the square GIF. Smaller means a much smaller file.")
         col.choice(
@@ -61,18 +105,18 @@ class SettingsActivity : Activity() {
             setOnCheckedChangeListener { _, on -> settings.dither = on }
         }, matchWrap())
 
-        col.section("GIFs longer than 10 seconds", "WhatsApp stickers can't be longer than 10 seconds.")
-        col.choice(
-            listOf("Speed up to fit" to LongGifMode.SPEED_UP, "Cut at 10 seconds" to LongGifMode.CUT),
-            settings.longMode,
-        ) { settings.longMode = it }
-
         col.addView(label(
             "Squaring (fit, fill, stretch, background, rounded corners) is chosen per GIF in the editor.",
             13f, secondary = true,
         ).apply { setPadding(0, dp(24), 0, 0) }, matchWrap())
 
         setContentView(ScrollView(this).apply { addView(col) })
+    }
+
+    override fun onPause() {
+        super.onPause()
+        settings.publisher = publisher.text.toString()
+        Emoji.split(emoji.text.toString()).takeIf { it.isNotEmpty() }?.let { settings.defaultEmoji = it.joinToString("") }
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {

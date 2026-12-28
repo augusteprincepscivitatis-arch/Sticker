@@ -26,6 +26,9 @@ object Session {
     private val queue = ArrayList<Item>()
     private var position = 0
 
+    /** Pack the new stickers go into; null = ask when saving. */
+    @Volatile var targetPack: String? = null
+
     @get:Synchronized
     val current: Item? get() = queue.getOrNull(position)
 
@@ -57,7 +60,8 @@ object Session {
      * the calling screen closes), then starts a session with them. [done] runs on the main
      * thread with the number of GIFs imported and any errors.
      */
-    fun import(context: Context, uris: List<Uri>, done: (Int, List<String>) -> Unit) {
+    fun import(context: Context, uris: List<Uri>, pack: String? = null, done: (Int, List<String>) -> Unit) {
+        targetPack = pack
         val app = context.applicationContext
         val resolver = context.contentResolver
         io.execute {

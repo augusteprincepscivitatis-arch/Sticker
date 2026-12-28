@@ -101,4 +101,68 @@ object Timeline {
         }
         return merged
     }
+
+    /**
+     * The source's own frame rhythm on the output clock (median delay, after any speed-up).
+     * Resampling slower sources at this step keeps their frames evenly spaced; a faster grid
+     * would show them alternately for 2 and 3 ticks.
+     */
+    fun sourceStepMs(delaysMs: IntArray, longMode: LongGifMode, maxTotalMs: Int = MAX_TOTAL_MS): Double {
+        val total = delaysMs.sumOf { it.coerceAtLeast(1).toLong() }.toDouble()
+        val speed = if (total > maxTotalMs && longMode == LongGifMode.SPEED_UP) maxTotalMs / total else 1.0
+        val sorted = delaysMs.sorted()
+        return sorted[sorted.size / 2].coerceAtLeast(1) * speed
+    }
+
+    /**
+     * Constant frame rate: one tick every 1000/fps ms, each showing the source frame that is
+     * on screen at that moment. Uneven source timing (30/40/70 ms mixes) comes out perfectly
+     * even, which is what makes motion look smooth. Ticks that land on the same source frame
+     * merge into one longer frame (a frame the source holds stays held).
+     */
+    fun steady(
+        delaysMs: IntArray,
+        stepMs: Double,
+        longMode: LongGifMode,
+        maxTotalMs: Int = MAX_TOTAL_MS,
+    ): List<PlannedFrame> {
+        require(delaysMs.isNotEmpty())
+        val n = delaysMs.size
+        val sourceStarts = DoubleArray(n)
+        var t = 0.0
+        for (i in 0 until n) {
+            sourceStarts[i] = t
+            t += delaysMs[i].coerceAtLeast(1)
+        }
+        val sourceTotal = t
+        val speed = if (sourceTotal > maxTotalMs && longMode == LongGifMode.SPEED_UP) maxTotalMs / sourceTotal else 1.0
+        val total = minOf(sourceTotal * speed, maxTotalMs.toDouble())
+        val step = stepMs.coerceIn(20.0, 1000.0)
+        val ticks = maxOf(1, (total / step).roundToInt())
+        val totalMs = minOf(total.roundToInt(), maxTotalMs)
+
+        val out = ArrayList<PlannedFrame>()
+        var src = 0
+        for (k in 0 until ticks) {
+            val tt = k * step / speed // tick time on the source's own clock
+            while (src + 1 < n && sourceStarts[src + 1] <= tt) src++
+            val start = (k * step).roundToInt()
+            if (start >= totalMs) break
+            if (out.isNotEmpty() && out.last().sourceIndex == src) continue
+            if (out.isNotEmpty()) {
+                val last = out.removeAt(out.size - 1)
+                out.add(last.copy(durationMs = start - last.startMs))
+            }
+            out.add(PlannedFrame(src, start, 0))
+        }
+        val last = out.removeAt(out.size - 1)
+        out.add(last.copy(durationMs = totalMs - last.startMs))
+        // keep every frame >= 8 ms (only the last one can come up short)
+        if (out.size >= 2 && out.last().durationMs < MIN_FRAME_MS) {
+            val a = out.removeAt(out.size - 1)
+            val b = out.removeAt(out.size - 1)
+            out.add(b.copy(durationMs = b.durationMs + a.durationMs))
+        }
+        return out
+    }
 }
