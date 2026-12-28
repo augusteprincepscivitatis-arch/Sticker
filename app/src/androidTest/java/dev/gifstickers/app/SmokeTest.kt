@@ -3,6 +3,7 @@ package dev.gifstickers.app
 import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.net.Uri
@@ -15,6 +16,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.gifstickers.app.core.Framing
 import dev.gifstickers.app.core.GifDecoder
+import dev.gifstickers.app.core.GifPipeline
 import dev.gifstickers.app.core.PipelineOptions
 import dev.gifstickers.app.core.StickerPipeline
 import org.junit.Assert.assertEquals
@@ -123,6 +125,106 @@ class SmokeTest {
         assertTrue("tight budget size ${tight.webp.size}", tight.webp.size <= 250 * 1024)
         assertTrue("tight budget fps ${tight.fps}", tight.fps in 6..25)
         checkStickerFile("opaque.gif at 250 KB", tight.webp)
+    }
+
+    /** Rebuilds every frame of an animated WebP on the device (still frames via BitmapFactory, then compositing). */
+    private fun eachFrame(bytes: ByteArray, size: Int, onFrame: (Int, IntArray) -> Unit) {
+        fun u32(o: Int) = (bytes[o].toInt() and 255) or ((bytes[o + 1].toInt() and 255) shl 8) or
+            ((bytes[o + 2].toInt() and 255) shl 16) or ((bytes[o + 3].toInt() and 255) shl 24)
+        fun u24(o: Int) = (bytes[o].toInt() and 255) or ((bytes[o + 1].toInt() and 255) shl 8) or ((bytes[o + 2].toInt() and 255) shl 16)
+        val canvas = IntArray(size * size)
+        var pos = 12
+        var index = 0
+        while (pos + 8 <= bytes.size) {
+            val chunkSize = u32(pos + 4)
+            if (String(bytes, pos, 4, Charsets.US_ASCII) == "ANMF") {
+                val p = pos + 8
+                val x = u24(p) * 2
+                val y = u24(p + 3) * 2
+                val w = u24(p + 6) + 1
+                val h = u24(p + 9) + 1
+                val blend = (bytes[p + 15].toInt() and 0x02) == 0
+                val body = bytes.copyOfRange(p + 16, p + chunkSize)
+                val still = java.io.ByteArrayOutputStream().apply {
+                    fun le(v: Int, n: Int) { for (i in 0 until n) write((v shr (8 * i)) and 255) }
+                    write("RIFF".toByteArray()); le(4 + 18 + body.size, 4); write("WEBP".toByteArray())
+                    write("VP8X".toByteArray()); le(10, 4); write(0x10); le(0, 3); le(w - 1, 3); le(h - 1, 3)
+                    write(body)
+                }.toByteArray()
+                val bmp = BitmapFactory.decodeByteArray(still, 0, still.size, BitmapFactory.Options().apply { inPremultiplied = false })
+                assertNotNull("frame $index didn't decode", bmp)
+                val px = IntArray(w * h)
+                bmp!!.getPixels(px, 0, w, 0, 0, w, h)
+                for (yy in 0 until h) for (xx in 0 until w) {
+                    val s = px[yy * w + xx]
+                    val i = (y + yy) * size + x + xx
+                    val sa = s ushr 24
+                    canvas[i] = when {
+                        !blend || sa == 255 -> s
+                        sa == 0 -> canvas[i]
+                        else -> ((sa + (canvas[i] ushr 24) * (255 - sa) / 255) shl 24) or (s and 0xFFFFFF)
+                    }
+                }
+                onFrame(index++, canvas)
+            }
+            pos += 8 + chunkSize + (chunkSize and 1)
+        }
+    }
+
+    @Test
+    fun roundedCornersStayTransparent() {
+        val src = GifDecoder(gif("opaque.gif").readBytes()) // 400 x 300, opaque everywhere
+        val first = IntArray(src.width * src.height)
+        src.decode { _, c -> c.copyInto(first); false }
+        val report = ArrayList<String>()
+        var failed = false
+        val modes = listOf<Pair<String, (Int) -> Framing>>(
+            "fit" to { bg -> Framing.fit(src.width, src.height, bg, true) },
+            "fill" to { bg -> Framing.fill(src.width, src.height, bg, true) },
+            "stretch" to { bg -> Framing.stretch(bg, true) },
+        )
+        for ((mode, make) in modes) for ((bgName, bg) in listOf("none" to 0, "white" to 0xFFFFFFFF.toInt(), "black" to 0xFF000000.toInt())) {
+            val f = make(bg)
+            // the shape that should be rounded: the whole square with a background, else the GIF's part of it
+            val l = if (bg != 0) 0 else maxOf(0, Math.round(f.left * 512))
+            val t = if (bg != 0) 0 else maxOf(0, Math.round(f.top * 512))
+            val r = if (bg != 0) 511 else minOf(511, Math.round(f.right * 512) - 1)
+            val b = if (bg != 0) 511 else minOf(511, Math.round(f.bottom * 512) - 1)
+            val corners = listOf((l + 1) to (t + 1), (r - 1) to (t + 1), (l + 1) to (b - 1), (r - 1) to (b - 1))
+            val centre = 256 to 256
+
+            val rendered = IntArray(512 * 512)
+            AndroidRenderer(f, 512).render(first, src.width, src.height, rendered)
+            val renderedCorners = corners.map { (x, y) -> rendered[y * 512 + x] ushr 24 }
+
+            val result = StickerPipeline(src, AndroidRenderer(f, 512), PipelineOptions()).run()
+            var worstCorner = 0
+            var worstCentre = 255
+            var frames = 0
+            eachFrame(result.webp, 512) { _, c ->
+                frames++
+                for ((x, y) in corners) worstCorner = maxOf(worstCorner, c[y * 512 + x] ushr 24)
+                worstCentre = minOf(worstCentre, c[centre.second * 512 + centre.first] ushr 24)
+            }
+            val firstDecoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(result.webp))) { d, _, _ ->
+                d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+            val decoderCorners = corners.map { (x, y) -> Color.alpha(firstDecoded.getPixel(x, y)) }
+
+            val gif = GifPipeline(src, AndroidRenderer(f, 512), StickerSettings(app).gifOptions()).run().gif
+            val gifFirst = ImageDecoder.decodeBitmap(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(gif))) { d, _, _ ->
+                d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+            val gifCorners = corners.map { (x, y) -> Color.alpha(gifFirst.getPixel(x, y)) }
+
+            val ok = renderedCorners.all { it == 0 } && worstCorner == 0 && worstCentre == 255 &&
+                decoderCorners.all { it == 0 } && gifCorners.all { it == 0 }
+            if (!ok) failed = true
+            report.add("$mode/$bgName ${if (ok) "ok" else "BAD"}: shape ($l,$t)-($r,$b), renderer corners $renderedCorners, " +
+                "sticker $frames frames worst corner alpha $worstCorner centre $worstCentre, ImageDecoder corners $decoderCorners, GIF corners $gifCorners")
+        }
+        android.util.Log.i("RoundedTest", report.joinToString("\n"))
+        if (failed) fail(report.joinToString("\n"))
     }
 
     @Test
