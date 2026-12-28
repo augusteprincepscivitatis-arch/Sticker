@@ -4,17 +4,14 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
+import dev.gifstickers.app.core.CornerMask
 import dev.gifstickers.app.core.Framing
 import dev.gifstickers.app.core.ImageOps
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import kotlin.math.max
-import kotlin.math.min
 
 /**
  * Places each GIF frame into the square output as [framing] says, with Android's Canvas.
@@ -26,8 +23,7 @@ class AndroidRenderer(private val framing: Framing, private val size: Int) : Ima
     private val outCanvas = Canvas(out)
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
     private val dst = RectF(framing.left * size, framing.top * size, framing.right * size, framing.bottom * size)
-    private val mask: Bitmap? = if (framing.rounded) buildMask() else null
-    private val maskPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
+    private val corners = CornerMask.of(framing, size)
 
     private var src: Bitmap? = null
     private val steps = ArrayList<Bitmap>()
@@ -56,8 +52,9 @@ class AndroidRenderer(private val framing: Framing, private val size: Int) : Ima
             level++
         }
         outCanvas.drawBitmap(cur, Rect(0, 0, cur.width, cur.height), dst, paint)
-        mask?.let { outCanvas.drawBitmap(it, 0f, 0f, maskPaint) }
         this.out.getPixels(out, 0, size, 0, 0, size, size)
+        // Rounded corners as pixel math: a DST_IN mask drawn with Canvas had no effect on devices.
+        corners?.apply(out)
     }
 
     override fun encodeWebp(pixels: IntArray, width: Int, height: Int, quality: Int): ByteArray {
@@ -75,15 +72,5 @@ class AndroidRenderer(private val framing: Framing, private val size: Int) : Ima
         } finally {
             bmp.recycle()
         }
-    }
-
-    /** Rounds the visible shape: the whole square with a background colour, else just the GIF's part. */
-    private fun buildMask(): Bitmap {
-        val shape = if (Color.alpha(framing.background) > 0) RectF(0f, 0f, size.toFloat(), size.toFloat())
-        else RectF(max(0f, dst.left), max(0f, dst.top), min(size.toFloat(), dst.right), min(size.toFloat(), dst.bottom))
-        val m = Bitmap.createBitmap(size, size, Bitmap.Config.ALPHA_8)
-        val r = 0.1f * min(shape.width(), shape.height())
-        Canvas(m).drawRoundRect(shape, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK })
-        return m
     }
 }
